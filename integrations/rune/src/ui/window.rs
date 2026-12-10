@@ -80,15 +80,16 @@ fn control_shape(key: &str, name: &str, selected: bool, face: El) -> El {
         .focus_ring(2., 2., paint(BLUE))
         .child(face)
 }
-fn slot(size: f32, color: g::Tone) -> El {
-    el().size(size, size)
-        .center()
-        .child(el().size(16., 16.).shape(Shape::new().stroke_svg(
-            "M2.2 2.5v11h11.6v-11M2.2 9h3.3l1 1.9h3l1-1.9h3.3",
-            1.5,
-            rune::LineCap::Round,
-            paint(color),
-        )))
+static IDLE_TRAY: rune::Icon = rune::Icon::svg(
+    "inbox-tray",
+    include_str!("../../../menubar/inbox-tray.svg"),
+);
+
+fn brand_mark(key: &'static str, size: f32, tone: g::Tone) -> El {
+    rune::icon(&IDLE_TRAY, size)
+        .key(key)
+        .icon_one_color()
+        .color(paint(tone))
 }
 fn glyph(path: &str, tone: g::Tone) -> El {
     el().size(16., 16.)
@@ -191,7 +192,7 @@ fn toolbar(s: &State, width: f32, compact: bool) -> El {
         .frame_motion(rune::Anim::INSTANT)
         .window_drag();
     if show_mark {
-        tabs = tabs.child(slot(16., BLUE));
+        tabs = tabs.child(brand_mark("titlebar-brand", 16., BLUE));
     }
     tabs = if sidebar == Some(sidekick::RAIL_WIDTH) {
         row()
@@ -558,7 +559,7 @@ fn empty_panel(title: &str, detail: &str) -> El {
         .center()
         .padding(24.)
         .gap(10.)
-        .child(slot(34., g::DECORATIVE))
+        .child(brand_mark("empty-reader-brand", 34., g::SECONDARY))
         .child(label(title, 20., 610., INK).wrap());
     if detail.is_empty() {
         panel

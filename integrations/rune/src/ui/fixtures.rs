@@ -282,6 +282,11 @@ pub fn fixture_snooze(s: &mut State) {
     fixture(s);
     s.open_snooze(false);
 }
+pub fn fixture_unselected(s: &mut State) {
+    fixture(s);
+    s.reset_selection();
+}
+
 pub fn fixture_empty(s: &mut State) {
     begin_fixture(s);
     s.loaded = true;

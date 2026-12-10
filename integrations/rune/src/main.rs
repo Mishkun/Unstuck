@@ -240,6 +240,7 @@ fn main() {
             ("fixture-archive-scope", ui::fixture_archive_scope),
             ("fixture-snooze", ui::fixture_snooze),
             ("fixture-empty", ui::fixture_empty),
+            ("fixture-unselected", ui::fixture_unselected),
             ("fixture-projects", ui::fixture_projects),
             ("fixture-projects-sidekick", ui::fixture_projects_sidekick),
             ("fixture-projects-a-tasks", projects::design_fixture::tasks),

@@ -43,7 +43,6 @@ pub const WAIT_BASE: Tone = Tone("#2B2517", "#FAEDD6");
 pub const POPOVER_BORDER: Tone = Tone("#2A2D35", "#C8CDD6");
 pub const TASK_DONE: Tone = Tone("#3A3E48", "#727886");
 pub const NEUTRAL_BADGE: Tone = Tone("#FFFFFF0F", "#151A250B");
-pub const DECORATIVE: Tone = Tone("#7187A0", "#667990");
 pub const CLEAR: Tone = Tone("#00000000", "#00000000");
 pub const EASE_OUT: rune::Easing = rune::Easing::cubic(0.23, 1., 0.32, 1.);
 
