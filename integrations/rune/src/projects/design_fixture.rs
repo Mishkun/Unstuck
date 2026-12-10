@@ -191,7 +191,7 @@ pub fn workplace(s: &mut State) {
     let detail = s.projects.detail.as_mut().unwrap();
     detail.sessions.push(Session {
         id: CAPTAIN.into(),
-        title: "Captain: Async Inbox native release".into(),
+        title: "Captain: Unstuck release".into(),
         status: "idle".into(),
         goal: None,
     });

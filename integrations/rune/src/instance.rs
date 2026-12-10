@@ -4,7 +4,7 @@
 //! instance on the Mac.
 
 pub const DEFAULT_ID: &str = "dev.opencode.async-inbox.native";
-pub const DEFAULT_NAME: &str = "Async Inbox Native";
+pub const DEFAULT_NAME: &str = "Unstuck";
 
 /// Bundle-style identifier: lock name and cache directory name.
 pub fn id() -> String {

@@ -120,12 +120,12 @@ final class InboxStatusItem: NSObject {
     func render() {
         item.button?.image = glyphs?.image(for: state, readinessError: readinessError != nil)
         let title = readinessError == nil ? state.title : "?"
-        let description = readinessError ?? state.description
+        let description = readinessError.map { "Unstuck unavailable. " + $0 } ?? state.description
         item.button?.title = title.isEmpty ? "" : " \(title)"
         let label = isolated ? (ProcessInfo.processInfo.environment["ASYNC_INBOX_APP_NAME"] ?? "Dev Inbox") + " · " + description : description
         item.button?.toolTip = label
         item.button?.setAccessibilityLabel(label)
-        item.button?.setAccessibilityHelp(isolated ? "Press to open this dev Inbox." : "Press to open the native Inbox. Right-click for options.")
+        item.button?.setAccessibilityHelp(isolated ? "Press to open this dev Inbox." : "Press to open Unstuck. Right-click for options.")
     }
 
     @objc func woke() { poll() }
@@ -162,12 +162,12 @@ final class InboxStatusItem: NSObject {
             entry.isEnabled = false
             menu.addItem(.separator())
         }
-        let native = menu.addItem(withTitle: "Open native inbox", action: #selector(openNativeInbox), keyEquivalent: "")
+        let native = menu.addItem(withTitle: "Open Unstuck", action: #selector(openNativeInbox), keyEquivalent: "")
         native.target = self
         let refresh = menu.addItem(withTitle: "Refresh", action: #selector(woke), keyEquivalent: "")
         refresh.target = self
         menu.addItem(.separator())
-        let quit = menu.addItem(withTitle: "Quit", action: #selector(quitApp), keyEquivalent: "")
+        let quit = menu.addItem(withTitle: "Quit Unstuck", action: #selector(quitApp), keyEquivalent: "")
         quit.target = self
         show(menu)
     }
@@ -208,6 +208,12 @@ final class InboxStatusItem: NSObject {
 }
 
 private var statusItem: InboxStatusItem?
+
+// Winit uses this name when constructing the standard About, Hide and Quit menu.
+@_cdecl("async_inbox_set_process_name")
+public func asyncInboxSetProcessName(_ name: UnsafePointer<CChar>) {
+    ProcessInfo.processInfo.processName = String(cString: name)
+}
 
 @_cdecl("async_inbox_sidebar_width")
 public func asyncInboxSidebarWidth() -> Float {

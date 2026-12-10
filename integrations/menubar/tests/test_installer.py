@@ -22,7 +22,7 @@ class InstallerTests(unittest.TestCase):
                 "/usr/bin/open",
                 "-gj",
                 "-a",
-                "/Users/A & B/Applications/Async Inbox Native.app",
+                "/Users/A & B/Applications/Unstuck.app",
                 "--env",
                 "RUNE_OPEN_INACTIVE=1",
             ],
@@ -62,13 +62,43 @@ class InstallerTests(unittest.TestCase):
                 )
             self.assertEqual(p.read_bytes(), original)
 
+    def test_existing_login_job_is_retargeted_without_creating_or_loading_a_job(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent) as tmp:
+            home = Path(tmp)
+            path = installer.login_plist(home)
+            old_name = installer.PREVIOUS_APP_NAME
+            with patch.object(installer.subprocess, "run") as run:
+                installer.retarget_login(home, old_name, installer.APP_NAME)
+                self.assertFalse(path.exists())
+                path.parent.mkdir(parents=True)
+                old = installer.agent_plist(home, old_name)
+                old["StandardErrorPath"] = str(home / "test.log")
+                path.write_bytes(plistlib.dumps(old))
+                installer.retarget_login(home, old_name, installer.APP_NAME, check_only=True)
+                self.assertEqual(plistlib.loads(path.read_bytes()), old)
+                installer.retarget_login(home, old_name, installer.APP_NAME)
+                updated = plistlib.loads(path.read_bytes())
+                self.assertEqual(updated["Label"], "dev.opencode.async-inbox.login")
+                self.assertEqual(updated["ProgramArguments"][3], str(home / "Applications/Unstuck.app"))
+                self.assertEqual(updated["StandardErrorPath"], old["StandardErrorPath"])
+                installer.retarget_login(home, old_name, installer.APP_NAME)
+                self.assertEqual(plistlib.loads(path.read_bytes()), updated)
+                installer.retarget_login(home, installer.APP_NAME, old_name)
+                self.assertEqual(plistlib.loads(path.read_bytes()), old)
+                run.assert_not_called()
+            old["ProgramArguments"][3] = "/Applications/Unrelated.app"
+            path.write_bytes(plistlib.dumps(old))
+            with self.assertRaises(ValueError):
+                installer.retarget_login(home, old_name, installer.APP_NAME)
+            self.assertEqual(plistlib.loads(path.read_bytes()), old)
+
     def test_migration_retires_only_old_app_after_native_verification(self):
         with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent) as tmp:
             home = Path(tmp)
             apps = home / "Applications"
             agents = home / "Library/LaunchAgents"
             agents.mkdir(parents=True)
-            native = apps / "Async Inbox Native.app"
+            native = apps / "Unstuck.app"
             old = apps / "Async Inbox.app"
             for bundle, identifier, integrated in [
                 (native, "dev.opencode.async-inbox.native", False),

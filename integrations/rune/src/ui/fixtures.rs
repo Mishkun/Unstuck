@@ -33,7 +33,7 @@ pub fn fixture(s: &mut State) {
             "verify",
             "async",
             "Verify the inbox on both machines",
-            "Async Inbox",
+            "Unstuck",
             "Native client",
             "local",
             21,
@@ -51,7 +51,7 @@ pub fn fixture(s: &mut State) {
             "review",
             "ack",
             "Review the updated shortcut labels",
-            "Async Inbox",
+            "Unstuck",
             "Keyboard review",
             "local",
             70,
@@ -81,7 +81,7 @@ pub fn fixture(s: &mut State) {
         let session_id = json!([host_id, "session", format!("session-{id}")]).to_string();
         json!({"id":id,"messageID":id,"source":"message","threadID":format!("thread-{id}"),"sessionID":session_id,
         "revision":1,"title":format!("[{source}] {session}"),"body":body,"priority":priority,"projects":[{"name":project,"path":match *project {
-            "Release checks" => "projects/release-demo", "Async Inbox" => "projects/native-demo",
+            "Release checks" => "projects/release-demo", "Unstuck" => "projects/native-demo",
             "Search quality" => "projects/search", "Developer tools" => "projects/docs", _ => "projects/agent-home"
         }}],
         "disposition":"open","createdAt":now-minutes*60000})
@@ -473,7 +473,7 @@ fn goal_fixture(s: &mut State, id: &str, priority: &str, body: &str, card: Value
         "id":id,"messageID":id,"source":"message","threadID":format!("thread-{id}"),
         "sessionID":format!("ses_disposable_{id}"),"revision":1,
         "title":"[local] Root: disposable native goal","body":body,"priority":priority,
-        "projects":[{"name":"Async Inbox","path":"projects/native-demo"}],
+        "projects":[{"name":"Unstuck","path":"projects/native-demo"}],
         "disposition":"open","createdAt":created,"card":card,
     })];
     s.select(id.into());

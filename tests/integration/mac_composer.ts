@@ -23,7 +23,7 @@ const filenames = ["build-184-before.png", "build-184-after.png"]
 
 function usage(message?: string): never {
   if (message) console.error(message)
-  console.error("bun tests/integration/mac_composer.ts --service-only | --app '/path/to/Async Inbox Native.app' --out /new/evidence-directory")
+  console.error("bun tests/integration/mac_composer.ts --service-only | --app '/path/to/Unstuck.app' --out /new/evidence-directory")
   process.exit(message ? 2 : 0)
 }
 

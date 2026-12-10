@@ -8,12 +8,14 @@ import subprocess
 import tempfile
 
 
+APP_NAME = "Unstuck.app"
+PREVIOUS_APP_NAME = "Async Inbox Native.app"
 LABEL = "dev.opencode.async-inbox.login"
 LEGACY = "local.opencode.async-inbox-menubar"
 
 
-def agent_plist(home):
-    app = Path(home) / "Applications/Async Inbox Native.app"
+def agent_plist(home, app_name=APP_NAME):
+    app = Path(home) / "Applications" / app_name
     return {
         "Label": LABEL,
         "ProgramArguments": [
@@ -27,6 +29,26 @@ def agent_plist(home):
         "RunAtLoad": True,
         "LimitLoadToSessionType": "Aqua",
     }
+
+
+def login_plist(home):
+    return home / "Library/LaunchAgents" / f"{LABEL}.plist"
+
+
+def retarget_login(home, source, target, *, check_only=False):
+    """Update an existing standard login job; never create one during an upgrade."""
+    path = login_plist(home)
+    record = check_record(path, "Label", LABEL)
+    if not record:
+        return
+    before = agent_plist(home, source)["ProgramArguments"]
+    after = agent_plist(home, target)["ProgramArguments"]
+    arguments = record.get("ProgramArguments")
+    if arguments not in (before, after) or "Program" in record:
+        raise ValueError(f"Refusing to retarget an unfamiliar login job: {path}")
+    if not check_only and arguments != after:
+        record["ProgramArguments"] = after
+        write_agent(path, plistlib.dumps(record))
 
 
 def owned_path(path):
@@ -64,7 +86,7 @@ def install():
     if os.getuid() == 0:
         raise ValueError("Run as the logged-in user")
     home = Path.home()
-    native = home / "Applications/Async Inbox Native.app"
+    native = home / "Applications" / APP_NAME
     info = check_record(
         native / "Contents/Info.plist",
         "CFBundleIdentifier",
@@ -94,7 +116,11 @@ def install():
         raise ValueError(
             "Legacy LaunchAgent does not reference the expected executable"
         )
-    write_agent(agents / f"{LABEL}.plist", plistlib.dumps(agent_plist(home)))
+    path = login_plist(home)
+    if check_record(path, "Label", LABEL):
+        retarget_login(home, PREVIOUS_APP_NAME, APP_NAME)
+    else:
+        write_agent(path, plistlib.dumps(agent_plist(home)))
     if old_record:
         target = f"gui/{os.getuid()}/{LEGACY}"
         if (
@@ -114,7 +140,7 @@ def install():
         retired = Path(tempfile.mkdtemp(prefix="async-inbox-retired-", dir=trash))
         old_app.rename(retired / old_app.name)
     print(
-        "Native Inbox login launch installed. Quit remains effective until next login."
+        "Unstuck login launch installed. Quit remains effective until next login."
     )
 
 

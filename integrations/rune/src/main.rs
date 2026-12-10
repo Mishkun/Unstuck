@@ -174,6 +174,11 @@ fn main() {
     if !headless && !rune::single_instance(&instance) {
         return;
     }
+    let name = opencode_inbox::instance::name();
+    #[cfg(target_os = "macos")]
+    if !headless {
+        opencode_inbox::macos_status::set_process_name(&name);
+    }
     let spec = rune::AppSpec {
         families: if cfg!(target_os = "macos") {
             (".SF NS", ".SF NS Mono")
@@ -319,7 +324,7 @@ fn main() {
             ("snapshot-composer", ui::snapshot_composer),
         ],
         ..rune::AppSpec::new(
-            Box::leak(opencode_inbox::instance::name().into_boxed_str()),
+            Box::leak(name.into_boxed_str()),
             (1080.0, 760.0),
             ui::State::default,
             ui::view,

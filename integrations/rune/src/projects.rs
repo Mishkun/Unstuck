@@ -1156,7 +1156,7 @@ mod tests {
         rt.frame(0.);
         assert!(rt.elements().iter().any(|e| {
             e.key.as_deref() == Some("project-followup-recipient")
-                && e.text.as_deref() == Some("Captain · Async Inbox native release")
+                && e.text.as_deref() == Some("Captain · Unstuck release")
         }));
 
         let reason = "The remote captain’s membership in this project could not be verified.";
@@ -1195,7 +1195,7 @@ mod tests {
         assert!(rt.find("sidekick-content").is_none());
         assert!(rt.elements().iter().any(|e| {
             e.key.as_deref() == Some("project-followup-recipient")
-                && e.text.as_deref() == Some("Captain · Async Inbox native release · example-host")
+                && e.text.as_deref() == Some("Captain · Unstuck release · example-host")
         }));
         letter(&mut rt, "i");
         let draft = format!("project-captain-followup-{id}");

@@ -38,11 +38,11 @@ struct CountState {
     var description: String {
         if available, let c = lastGood {
             if c.partial {
-                return "Async Inbox partially available: at least \(c.blockers) unread blockers, \(c.others) other unread items. Some sources unavailable. Open Inbox."
+                return "Unstuck partially available: at least \(c.blockers) unread blockers, \(c.others) other unread items. Some sources unavailable. Open Unstuck."
             }
-            return "Async Inbox: \(c.blockers) unread blockers, \(c.others) other unread items. Open Inbox."
+            return "Unstuck: \(c.blockers) unread blockers, \(c.others) other unread items. Open Unstuck."
         }
         let previous = lastGood.map { " Last known\($0.partial ? " (partial)" : ""): \($0.blockers) blockers, \($0.others) others." } ?? ""
-        return "Async Inbox unavailable.\(previous) Open Inbox."
+        return "Unstuck unavailable.\(previous) Open Unstuck."
     }
 }

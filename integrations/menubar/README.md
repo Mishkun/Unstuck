@@ -1,4 +1,4 @@
-# Async Inbox Native menu-bar item
+# Unstuck menu-bar item
 
 The native Rune app owns an AppKit status item. Its 18×18 pt monochrome
 templates use original geometry drawn for this repository and are covered by the
@@ -27,11 +27,13 @@ bash integrations/menubar/test.sh
 python3 integrations/rune/package.py --agent-home /absolute/path/to/agent-home
 ```
 
-Install `Async Inbox Native.app` as described in the [Rune packaging
+Install `Unstuck.app` as described in the [Rune packaging
 guide](../rune/RUNTIME.md). Closing the window leaves the icon available.
-**Quit** uses the app’s normal draft-protected quit path and removes the icon.
+**Quit Unstuck** uses the app’s normal draft-protected quit path and removes the icon.
 `integrations/rune/install_login.py` registers a one-shot launch at the next
-login and moves the identified older `Async Inbox.app` to Trash.
+login and moves the identified older `Async Inbox.app` to Trash. If the
+native login job already exists, it keeps its label and points to `Unstuck.app`
+at the next login.
 
 The app and child stderr/stdout are not logged. Errors shown in the UI are
 fixed messages, never command output. Build configuration pins the actual
@@ -83,7 +85,7 @@ daemon, LaunchAgent, control socket, or shell interpolation is used.
 ## Clicking
 
 Primary click opens the native Inbox even when counts are unavailable.
-Right-click offers **Open native inbox**, **Refresh**, and **Quit**.
+Right-click offers **Open Unstuck**, **Refresh**, and **Quit Unstuck**.
 
 ## Verification
 

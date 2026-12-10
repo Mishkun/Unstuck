@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Merge accepted Async Inbox branches, install one release and record its rollback."""
+"""Merge accepted Unstuck branches, install one release and record its rollback."""
 
 import argparse
 from contextlib import contextmanager
@@ -35,7 +35,8 @@ REMOTE_BUN = ""
 REMOTE_OPENCODE = ""
 NATIVE_ROUTE_FILE = None
 CONFIG_ENV = "ASYNC_INBOX_RELEASE_CONFIG"
-APP_NAME = "Async Inbox Native.app"
+APP_NAME = "Unstuck.app"
+PREVIOUS_APP_NAME = "Async Inbox Native.app"
 BUNDLE_ID = "dev.opencode.async-inbox.native"
 BINARY = Path("Contents/MacOS/opencode-inbox")
 RUNE = Path("integrations/rune")
@@ -250,13 +251,12 @@ def require_fingerprint(app, expected):
     return actual
 
 
-def load_installer():
-    # Load before switching checkout: a rollback SHA may predate package.install.
+def load_packaging_tool(name):
     sys.dont_write_bytecode = True
-    spec = importlib.util.spec_from_file_location("rune_package", SOURCE / RUNE / "package.py")
+    spec = importlib.util.spec_from_file_location(name, SOURCE / RUNE / f"{name}.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module.install
+    return module
 
 
 def load_gate():
@@ -312,22 +312,41 @@ def supports_background_launch(app):
     return type(version) is int and version == 1
 
 
-def replace_app(install, source, app, expected, *, dry_run):
+def find_installed_app(*paths):
+    found = []
+    for app in dict.fromkeys(paths):
+        if not os.path.lexists(app):
+            continue
+        if app.is_symlink() or not app.is_dir():
+            raise ReleaseError(f"Expected an installed app directory: {app}")
+        with (app / "Contents/Info.plist").open("rb") as file:
+            info = plistlib.load(file)
+        if info.get("CFBundleIdentifier") != BUNDLE_ID or info.get("CFBundleExecutable") != BINARY.name:
+            raise ReleaseError(f"Refusing an unrelated bundle at {app}")
+        found.append(app)
+    if len(found) > 1:
+        raise ReleaseError(f"Both app names exist; resolve the duplicate before releasing: {found}")
+    return found[0] if found else None
+
+
+def replace_app(install, source, current, destination, expected, *, dry_run):
     # Verify a staged ditto copy before moving the currently installed bundle.
-    with tempfile.TemporaryDirectory(prefix=".async-inbox-install-", dir=app.parent) as temp:
-        staged = Path(temp) / APP_NAME
+    with tempfile.TemporaryDirectory(prefix=".async-inbox-install-", dir=destination.parent) as temp:
+        staged = Path(temp) / destination.name
         previous = Path(temp) / "previous.app"
         install(source, staged)
         require_fingerprint(staged, expected)
-        if not dry_run and running(app):
-            raise ReleaseError(f"{app} started again before it could be replaced")
-        if app.exists():
-            app.rename(previous)
+        if current != destination and os.path.lexists(destination):
+            raise ReleaseError(f"Destination was created during release: {destination}")
+        if current is not None:
+            if not dry_run and running(current):
+                raise ReleaseError(f"{current} started again before it could be replaced")
+            current.rename(previous)
         try:
-            staged.rename(app)
-        except OSError:
+            staged.rename(destination)
+        except BaseException:
             if previous.exists():
-                previous.rename(app)
+                previous.rename(current)
             raise
 
 
@@ -378,11 +397,12 @@ def validate_options(options):
         options.no_launch = True
     if options.remote_host not in {"none", REMOTE_HOST}:
         raise ReleaseError("Remote release host requires its matching release profile")
-    if app.is_symlink():
-        raise ReleaseError(f"App bundle cannot be a symlink: {app}")
-    if (within(options.state_dir, checkout) or within(options.state_dir, app)
-            or within(app, checkout) or within(checkout, app)):
-        raise ReleaseError("The release checkout, app bundle and state directory must be separate")
+    for bundle in (app, options.app_dest / PREVIOUS_APP_NAME):
+        if bundle.is_symlink():
+            raise ReleaseError(f"App bundle cannot be a symlink: {bundle}")
+        if (within(options.state_dir, checkout) or within(options.state_dir, bundle)
+                or within(bundle, checkout) or within(checkout, bundle)):
+            raise ReleaseError("The release checkout, app bundle and state directory must be separate")
     return options
 
 
@@ -394,8 +414,15 @@ class Release:
         self.host = options.remote_host if options.remote_host != "none" else None
         self.record = record
         self.record_path = record_path
-        self.backup = record_path.parent / "backup" / APP_NAME
-        self.install = load_installer()
+        # Load from the invoking source before a rollback can switch the release checkout.
+        self.install = load_packaging_tool("package").install
+        self.login = None
+        if not options.dry_run and options.app_dest == (HOME / "Applications").resolve():
+            self.login = load_packaging_tool("install_login")
+
+    def retarget_login(self, source, target, *, check_only=False):
+        if source != target and self.login is not None:
+            self.login.retarget_login(HOME, source.name, target.name, check_only=check_only)
 
     def save(self):
         temporary = self.record_path.with_suffix(".tmp")
@@ -516,9 +543,12 @@ test "$(git rev-parse HEAD)" = {shlex.quote(target)}
                 cwd=self.checkout / RUNE, env=env, timeout=1800)
         with (candidate / "Contents/Info.plist").open("rb") as file:
             info = plistlib.load(file)
-        if (info["CFBundleIdentifier"] != BUNDLE_ID
-                or info["LSEnvironment"]["ASYNC_INBOX_CHECKOUT"] != str(self.checkout)):
-            raise ReleaseError(f"Candidate bundle does not pin the release checkout: {candidate}")
+        if (info.get("CFBundleIdentifier") != BUNDLE_ID
+                or info.get("CFBundleExecutable") != BINARY.name
+                or info.get("CFBundleName") != candidate.stem
+                or info.get("CFBundleDisplayName") != candidate.stem
+                or info.get("LSEnvironment", {}).get("ASYNC_INBOX_CHECKOUT") != str(self.checkout)):
+            raise ReleaseError(f"Candidate bundle has unexpected identity, name, or checkout: {candidate}")
         return fingerprint(candidate)
 
     def plugins(self):
@@ -535,7 +565,8 @@ test "$(git rev-parse HEAD)" = {shlex.quote(target)}
                 plugin_active(remote(self.host, f"{shlex.quote(REMOTE_OPENCODE)} api get /api/plugin", capture=True),
                               self.record["remote_previous"]["path"])
 
-    def launch(self, state, *, rollback=False):
+    def launch(self, state, *, rollback=False, app=None):
+        app = self.app if app is None else app
         name = "rollback launch" if rollback else "launch"
         if self.options.no_launch:
             self.skipped(name, "launch disabled")
@@ -543,27 +574,32 @@ test "$(git rev-parse HEAD)" = {shlex.quote(target)}
         if state not in ("hidden", "visible"):
             self.skipped(name, "app was stopped" if state == "stopped" else "previous window state unknown")
             return False
-        if running(self.app):
+        if running(app):
             self.skipped(name, "app is already running")
             return False
-        if not supports_background_launch(self.app):
+        if not supports_background_launch(app):
             reason = "restored bundle predates non-raising startup; leaving it stopped"
-            print(f"{self.app}: {reason}", file=sys.stderr)
+            print(f"{app}: {reason}", file=sys.stderr)
             self.skipped(name, reason)
             return False
         with self.step(name):
             # -n avoids a Reopen event (which can activate a concurrently opened
             # instance). The native startup contract handles actual window ordering.
             run("/usr/bin/open", "-g", "-n", "--env", f"{BACKGROUND_LAUNCH}={state}",
-                self.app, timeout=20)
-            wait_for_app(self.app, True, time.monotonic() + 20)
+                app, timeout=20)
+            wait_for_app(app, True, time.monotonic() + 20)
         return True
 
     def deploy(self, branches):
         record = self.record
         with self.step("preflight"):
             base = clean_head(self.checkout)
-            record.update(branches=branches, base_sha=base, local_previous_sha=base)
+            previous_app = find_installed_app(self.app, self.app.with_name(PREVIOUS_APP_NAME))
+            if previous_app is None:
+                raise ReleaseError(f"No installed Unstuck or previous native bundle in {self.app.parent}")
+            self.retarget_login(previous_app, self.app, check_only=True)
+            record.update(branches=branches, base_sha=base, local_previous_sha=base,
+                          previous_app_name=previous_app.name, installed_app_name=self.app.name)
             record["remote_previous"] = self.check_remote() if self.host else None
         merged = self.candidate(branches, base)
         if self.host and self.check_remote() != record["remote_previous"]:
@@ -576,25 +612,29 @@ test "$(git rev-parse HEAD)" = {shlex.quote(target)}
             with self.step("build"):
                 record["new_app"] = self.build(candidate)
             with self.step("backup"):
-                record["old_app"] = fingerprint(self.app)
-                self.backup.parent.mkdir()
-                self.install(self.app, self.backup)
-                require_fingerprint(self.backup, record["old_app"])
-                record["backup_path"] = str(self.backup)
+                record["old_app"] = fingerprint(previous_app)
+                backup = self.record_path.parent / "backup" / previous_app.name
+                backup.parent.mkdir()
+                self.install(previous_app, backup)
+                require_fingerprint(backup, record["old_app"])
+                record["backup_path"] = str(backup)
             if self.options.dry_run:
                 self.skipped("graceful quit", "dry run")
             else:
                 with self.step("graceful quit"):
-                    state, pid = app_state(self.app)
+                    state, pid = app_state(previous_app)
                     record["app_state_before"] = state
                     self.save()
                     if pid is not None and not self.options.no_launch and not supports_background_launch(candidate):
                         raise ReleaseError("Candidate lacks the non-raising startup contract")
-                    quit_app(self.app, pid)
+                    quit_app(previous_app, pid)
             with self.step("install"):
-                require_fingerprint(self.app, record["old_app"])
-                replace_app(self.install, candidate, self.app, record["new_app"],
-                            dry_run=self.options.dry_run)
+                if find_installed_app(self.app, self.app.with_name(PREVIOUS_APP_NAME)) != previous_app:
+                    raise ReleaseError("Installed bundle path changed before replacement")
+                require_fingerprint(previous_app, record["old_app"])
+                replace_app(self.install, candidate, previous_app, self.app,
+                            record["new_app"], dry_run=self.options.dry_run)
+                self.retarget_login(previous_app, self.app)
         launched = self.launch(record.get("app_state_before"))
 
         if self.host:
@@ -636,6 +676,14 @@ test "$(git rev-parse HEAD)" = {shlex.quote(target)}
         previous = record["local_previous_sha"]
         has_backup = "backup_path" in record
         with self.step("rollback preflight"):
+            # Version 1 records written before the rename have neither name field.
+            previous_name = record.get("previous_app_name", PREVIOUS_APP_NAME)
+            installed_name = record.get("installed_app_name", PREVIOUS_APP_NAME)
+            if any(name not in (APP_NAME, PREVIOUS_APP_NAME) for name in (previous_name, installed_name)):
+                raise ReleaseError("Unexpected app names in the release record")
+            previous_app = self.app.with_name(previous_name)
+            released_app = self.app.with_name(installed_name)
+            backup = self.record_path.parent / "backup" / previous_name
             current = clean_head(self.checkout)
             if current not in (previous, merged):
                 raise ReleaseError(f"Local checkout is at {current}, outside this release")
@@ -651,24 +699,29 @@ test "$(git rev-parse HEAD)" = {shlex.quote(target)}
                 remote_current = remote_previous = None
             restore_app = False
             if has_backup:
-                require_fingerprint(self.backup, record["old_app"])
-                if self.app.exists():
-                    installed = fingerprint(self.app)
-                    if installed not in (record["old_app"], record["new_app"]):
-                        raise ReleaseError("Installed app does not match this release or its backup")
-                    restore_app = installed != record["old_app"]
-                else:
+                require_fingerprint(backup, record["old_app"])
+                current_app = find_installed_app(self.app, self.app.with_name(PREVIOUS_APP_NAME))
+                if current_app is None:
                     restore_app = True
-        if restore_app and not self.options.dry_run:
+                else:
+                    installed = fingerprint(current_app)
+                    if current_app == previous_app and installed == record["old_app"]:
+                        restore_app = False
+                    elif current_app == released_app and installed == record["new_app"]:
+                        restore_app = True
+                    else:
+                        raise ReleaseError("Installed app does not match this release or its backup")
+                self.retarget_login(released_app, previous_app, check_only=True)
+        if restore_app and current_app is not None and not self.options.dry_run:
             with self.step("rollback graceful quit"):
-                state, pid = app_state(self.app)
+                state, pid = app_state(current_app)
                 if not automatic:
                     # Preserve the state at this cutover, even if the owner has
                     # opened/closed Inbox since the original deployment.
                     if pid is not None or "rollback_app_state_before" not in record:
                         record["rollback_app_state_before"] = state
                     self.save()
-                quit_app(self.app, pid)
+                quit_app(current_app, pid)
         if current != previous or (automatic and self.attempted("switch local checkout")):
             with self.step("rollback local checkout"):
                 self.switch_local(previous, current)
@@ -682,14 +735,15 @@ test "$(git rev-parse HEAD)" = {shlex.quote(target)}
                 raise ReleaseError(f"Remote checkout did not stay at {remote_previous}")
         if restore_app:
             with self.step("restore app"):
-                replace_app(self.install, self.backup, self.app, record["old_app"],
-                            dry_run=self.options.dry_run)
+                replace_app(self.install, backup, current_app, previous_app,
+                            record["old_app"], dry_run=self.options.dry_run)
         if has_backup:
             with self.step("verify restored app"):
-                record["restored_app"] = require_fingerprint(self.app, record["old_app"])
+                record["restored_app"] = require_fingerprint(previous_app, record["old_app"])
+                self.retarget_login(released_app, previous_app)
         state = record.get("app_state_before" if automatic else "rollback_app_state_before")
         if restore_app or (state and "rolled_back_at" not in record):
-            self.launch(state, rollback=True)
+            self.launch(state, rollback=True, app=previous_app)
         if not automatic or self.attempted("reload and verify plugins"):
             self.plugins()
         record["rolled_back_at"] = stamp()

@@ -10,7 +10,7 @@ Physical drag and Quick Look require an interactive desktop. Run this mode only 
 
 ```sh
 INBOX_DEDICATED_TEST_VM=1 bun tests/integration/mac_composer.ts \
-  --app "$HOME/Applications/Async Inbox Native.app" \
+  --app "$HOME/Applications/Unstuck.app" \
   --out /absolute/path/to/new-evidence-directory
 ```
 

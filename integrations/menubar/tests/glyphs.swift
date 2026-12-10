@@ -107,6 +107,10 @@ struct GlyphTests {
 
     static func main() throws {
         try checkCountWorkerRoutes()
+        let originalName = ProcessInfo.processInfo.processName
+        "Unstuck".withCString { asyncInboxSetProcessName($0) }
+        precondition(ProcessInfo.processInfo.processName == "Unstuck")
+        originalName.withCString { asyncInboxSetProcessName($0) }
         let component = InboxStatusItem()
         component.openNative = recordNativeOpen
         component.handleClick(secondary: false)
@@ -120,9 +124,11 @@ struct GlyphTests {
             waitingURL: root.appendingPathComponent("inbox-tray-waiting.svg"))
         else { fatalError("Both SVG resources must decode in AppKit") }
         var state = CountState()
+        precondition(state.description == "Unstuck unavailable. Open Unstuck.")
         precondition(glyphs.image(for: state, readinessError: false) === glyphs.unavailable)
         state.update(Counts(blockers: 2, others: 3))
         precondition(state.title == "!2")
+        precondition(state.description == "Unstuck: 2 unread blockers, 3 other unread items. Open Unstuck.")
         precondition(glyphs.image(for: state, readinessError: false) === glyphs.waiting)
         precondition(glyphs.image(for: state, readinessError: true) === glyphs.unavailable)
         state.update(nil)

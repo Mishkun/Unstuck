@@ -15,7 +15,8 @@ HERE = Path(__file__).resolve().parent
 CHECKOUT = HERE.parent.parent
 BUN_VERSION = "1.3.6"
 TOOLCHAIN = "1.99.1"
-DISPLAY_NAME = "Async Inbox Native"
+DISPLAY_NAME = "Unstuck"
+PREVIOUS_APP_NAME = "Async Inbox Native.app"
 BUNDLE_ID = "dev.opencode.async-inbox.native"
 APP_NAME = DISPLAY_NAME + ".app"
 BACKGROUND_LAUNCH = "ASYNC_INBOX_BACKGROUND_LAUNCH"
@@ -78,6 +79,19 @@ def main():
         parser.error(
             f"--bundle-id must be {BUNDLE_ID} or append valid bundle ID components"
         )
+    if args.install:
+        applications = args.destination.expanduser().resolve()
+        destination = applications / (args.name + ".app")
+        previous = applications / PREVIOUS_APP_NAME
+        if args.bundle_id == BUNDLE_ID and os.path.lexists(previous):
+            parser.error(
+                f"Previous installation found: {previous}; use scripts/release or follow "
+                "the manual upgrade in integrations/rune/RUNTIME.md"
+            )
+        if os.path.lexists(destination):
+            parser.error(
+                f"Destination already exists: {destination}; move it explicitly before installing"
+            )
     extra = {}
     for item in args.env:
         key, sep, value = item.partition("=")
@@ -99,8 +113,9 @@ def main():
     isolated = args.bundle_id != BUNDLE_ID
     if isolated:
         extra["ASYNC_INBOX_INSTANCE_ID"] = args.bundle_id
-        extra["ASYNC_INBOX_APP_NAME"] = args.name
         extra.setdefault(BACKGROUND_LAUNCH, "hidden")
+    if isolated or args.name != DISPLAY_NAME:
+        extra["ASYNC_INBOX_APP_NAME"] = args.name
     home = args.agent_home.expanduser().resolve(strict=True)
     if args.native_route_file is None:
         extra = {"INBOX_PROJECT_ROOT": str(home), **extra}
@@ -241,11 +256,9 @@ def main():
     )
     subprocess.run(["codesign", "--verify", "--deep", "--strict", str(app)], check=True)
     if args.install:
-        destination = args.destination.expanduser().resolve() / app.name
-        if destination.exists():
-            parser.error(
-                f"Destination already exists: {destination}; move it explicitly before installing"
-            )
+        # Recheck after the build so a concurrently installed bundle is never merged.
+        if os.path.lexists(destination) or (args.bundle_id == BUNDLE_ID and os.path.lexists(previous)):
+            parser.error("Installation paths changed during the build; select a fresh destination")
         destination.parent.mkdir(parents=True, exist_ok=True)
         install(app, destination)
         print(destination)

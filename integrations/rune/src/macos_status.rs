@@ -13,6 +13,7 @@ thread_local! {
 }
 
 unsafe extern "C" {
+    fn async_inbox_set_process_name(name: *const std::ffi::c_char);
     fn async_inbox_status_start(open: extern "C" fn());
     fn async_inbox_status_stop();
     fn async_inbox_status_show_menu();
@@ -21,6 +22,13 @@ unsafe extern "C" {
     fn async_inbox_prepare_covered_window(view: *mut std::ffi::c_void) -> bool;
     fn async_inbox_sidebar_width() -> f32;
     fn async_inbox_set_sidebar_width(width: f32);
+}
+
+pub fn set_process_name(name: &str) {
+    // The instance name rejects control characters, including interior NULs.
+    let name = std::ffi::CString::new(name).expect("valid instance name");
+    // SAFETY: Swift copies the string synchronously before AppKit starts.
+    unsafe { async_inbox_set_process_name(name.as_ptr()) };
 }
 
 pub fn sidebar_width() -> Option<f32> {

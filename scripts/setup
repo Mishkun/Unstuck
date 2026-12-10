@@ -13,7 +13,7 @@ import sys
 
 CHECKOUT = Path(__file__).resolve().parents[1]
 PACKAGER = CHECKOUT / "integrations/rune/package.py"
-APP_NAME = "Async Inbox Native.app"
+APP_NAME = "Unstuck.app"
 BUN_VERSION = "1.3.6"
 RUST_VERSION = "1.99.1"
 

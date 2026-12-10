@@ -1,4 +1,4 @@
-# Idle handoff inside async inbox
+# Idle handoff in Unstuck
 
 ## Provider stops
 

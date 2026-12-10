@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The Async Inbox test gate, with a pass cache keyed by git tree.
+"""The Unstuck test gate, with a pass cache keyed by git tree.
 
   scripts/test-gate [--worktree DIR] [--force]
 

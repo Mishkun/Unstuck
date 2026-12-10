@@ -1,4 +1,4 @@
-# Graphite · Async Inbox Native
+# Graphite · Unstuck
 
 The queue answers **“What needs me?”** The reader answers **“What can I do about it?”** Keep the queue easy to scan and give the reader enough room to act. A waiting item should still stand out when another item is selected.
 
@@ -89,4 +89,4 @@ Opening, closing or expanding the sidekick, switching guest tabs and returning f
 
 ## Visual references
 
-To check a change, render the same synthetic scene in both appearances with Rune’s `--theme light` and `--theme dark`. For a live check, override appearance only for Async Inbox Native; never change the macOS system appearance. Compare the waiting-but-unselected row, keyboard focus, enabled and disabled Send, and the compact composer. See the [fixture commands](RUNTIME.md#run-and-inspect).
+To check a change, render the same synthetic scene in both appearances with Rune’s `--theme light` and `--theme dark`. For a live check, override appearance only for Unstuck; never change the macOS system appearance. Compare the waiting-but-unselected row, keyboard focus, enabled and disabled Send, and the compact composer. See the [fixture commands](RUNTIME.md#run-and-inspect).

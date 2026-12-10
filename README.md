@@ -40,6 +40,6 @@ Build from source on macOS 14 or later. You’ll need OpenCode v2, Bun 1.3.6, Py
 scripts/setup --agent-home "/path/to/your/workspace" --app-output "$PWD/build"
 ```
 
-Add the printed `plugins` entry to your [OpenCode server config](https://opencode.ai/docs/build/plugins/server#options). Start a session in the workspace, then open `build/Async Inbox Native.app`. Try asking the agent: **“Use `inbox_publish` to ask me which build to stage.”** Send an answer from the app and watch it arrive in the session.
+Add the printed `plugins` entry to your [OpenCode server config](https://opencode.ai/docs/build/plugins/server#options). Start a session in the workspace, then open `build/Unstuck.app`. Try asking the agent: **“Use `inbox_publish` to ask me which build to stage.”** Send an answer from the app and watch it arrive in the session.
 
 [Setup details](scripts/README.md#first-run) · [Keyboard shortcuts](integrations/rune/KEYBOARD.md) · [Connect another Mac](src/remote/README.md) · [License](LICENSE)

@@ -20,7 +20,7 @@ browser engine downloads separately at runtime.
    rustup toolchain install 1.99.1
    stage=$(mktemp -d)
    scripts/setup --agent-home "$HOME/Agent Home" --app-output "$stage"
-   codesign --verify --deep --strict "$stage/Async Inbox Native.app"
+   codesign --verify --deep --strict "$stage/Unstuck.app"
    ```
 
 2. Merge the printed `plugins` entry into your existing OpenCode server config
@@ -29,7 +29,7 @@ browser engine downloads separately at runtime.
    existing config and plugin entries. OpenCode watches its config. From an
    OpenCode session rooted in the workspace, run `opencode api get /api/plugin`
    and check that `opencode-async-inbox` is active with this checkout's path.
-3. Open the staged app: `open "$stage/Async Inbox Native.app"`. You can move
+3. Open the staged app: `open "$stage/Unstuck.app"`. You can move
    the bundle into Applications yourself. Keep the checkout and configured
    tools in place: this locally built, ad-hoc-signed bundle uses their paths.
 
@@ -62,8 +62,15 @@ deployment:
 }
 ```
 
-Use the original release paths and tools when migrating an existing
-installation. For a local-only release, omit `remote` or pass
+Keep the same release profile when upgrading from `Async Inbox Native.app`.
+The release replaces that signed bundle with `Unstuck.app` and keeps the
+signed backup under its original name. For a standard `~/Applications`
+installation it also retargets the existing login job for the next login.
+Rollback restores both paths. If both app names already exist in the
+destination, resolve the duplicate before releasing. For an unmanaged
+installation, see [manual upgrade](../integrations/rune/RUNTIME.md#upgrade-from-async-inbox-native).
+
+For a local-only release, omit `remote` or pass
 `--remote-host none`. The remote checkout and a relative remote Bun path are
 relative to the SSH user's home. If your installed app uses a native route,
 include its absolute JSON path as the optional `native_route_file` field.

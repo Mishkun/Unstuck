@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Per-task dev instance of Async Inbox: own app, own private OpenCode, own data.
+"""Per-task dev instance of Unstuck: own app, own private OpenCode, own data.
 
   scripts/dev-instance up <task> [--agent-home DIR] [--remote] [--no-build] [--seed]
                                             # rerun to rebuild + restart the app

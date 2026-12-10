@@ -17,7 +17,8 @@ from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[2]
-APP = "Async Inbox Native.app"
+APP = "Unstuck.app"
+PREVIOUS_APP = "Async Inbox Native.app"
 BINARY = Path("Contents/MacOS/opencode-inbox")
 BUNDLE_ID = "dev.opencode.async-inbox.native"
 CAPABILITY = "AsyncInboxBackgroundLaunchVersion"
@@ -47,9 +48,8 @@ def signed_app(app, checkout, old=False, *, executable=None, bundle_id=BUNDLE_ID
         plistlib.dump(
             {
                 "CFBundleIdentifier": bundle_id,
-                "CFBundleName": "Inbox Release Rehearsal"
-                if executable
-                else APP.removesuffix(".app"),
+                "CFBundleName": app.stem,
+                "CFBundleDisplayName": app.stem,
                 "CFBundleExecutable": BINARY.name,
                 "CFBundlePackageType": "APPL",
                 "LSEnvironment": {"ASYNC_INBOX_CHECKOUT": str(checkout)},
@@ -87,8 +87,9 @@ class ReleaseTests(unittest.TestCase):
         self.git("config", "user.email", "release-test@example.org")
         self.release = self.source / "scripts/release"
         package = self.source / "integrations/rune/package.py"
-        for path in (self.release, package):
-            path.parent.mkdir(parents=True)
+        login = package.with_name("install_login.py")
+        for path in (self.release, package, login):
+            path.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / path.relative_to(self.source), path)
         (self.source / "common").write_text("base\n")
         self.git("add", ".")
@@ -170,13 +171,15 @@ class ReleaseTests(unittest.TestCase):
     def desktop_fixture(self, state, *, fail_smoke=False):
         release = load_script("release_fixture", self.release)
         real_run = release.run
-        desktop = {"state": state, "events": [], "frontmost": False}
+        previous = self.app.with_name(PREVIOUS_APP)
+        desktop = {"state": state, "events": [], "frontmost": False,
+                   "path": previous if previous.exists() else self.app}
 
         def run(*command, **kwargs):
             executable = str(command[0])
             if executable == "/usr/bin/swift":
                 env = kwargs["env"]
-                self.assertEqual(env["RELEASE_APP_EXECUTABLE"], str(self.app / BINARY))
+                self.assertEqual(env["RELEASE_APP_EXECUTABLE"], str(desktop["path"] / BINARY))
                 if "RELEASE_APP_QUIT_PID" in env:
                     self.assertNotEqual(desktop["state"], "stopped")
                     self.assertEqual(env["RELEASE_APP_QUIT_PID"], "812")
@@ -190,11 +193,15 @@ class ReleaseTests(unittest.TestCase):
                 state = desktop["state"]
                 return state if state == "stopped" else f"{state} 812"
             if executable == "/bin/ps":
-                return "" if desktop["state"] == "stopped" else str(self.app / BINARY)
+                return "" if desktop["state"] == "stopped" else str(desktop["path"] / BINARY)
             if executable == "/usr/bin/open":
                 self.assertEqual(desktop["state"], "stopped")
                 self.assertEqual(command[1:4], ("-g", "-n", "--env"))
-                self.assertEqual(command[5], self.app)
+                app = command[5]
+                self.assertIn(app, (self.app, previous))
+                self.assertTrue(app.exists())
+                self.assertFalse((previous if app == self.app else self.app).exists())
+                desktop["path"] = app
                 env_name, _, state = command[4].partition("=")
                 self.assertEqual(env_name, "ASYNC_INBOX_BACKGROUND_LAUNCH")
                 self.assertIn(state, ("hidden", "visible"))
@@ -318,6 +325,59 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(restored["status"], "rolled_back")
         self.assertEqual(restored["restored_app"], record["old_app"])
 
+    def test_rename_retargets_the_same_login_job_and_rollback_restores_both_paths(self):
+        previous = self.app.with_name(PREVIOUS_APP)
+        self.app.rename(previous)
+        with self.desktop_fixture("visible") as (release, options, desktop):
+            with patch.object(release, "HOME", self.root):
+                login = release.load_packaging_tool("install_login")
+                job = login.login_plist(self.root)
+                job.parent.mkdir(parents=True)
+                old_job = login.agent_plist(self.root, PREVIOUS_APP)
+                job.write_bytes(plistlib.dumps(old_job))
+                release.release_main(options)
+                path, record = self.record()
+                self.assertEqual(record["previous_app_name"], PREVIOUS_APP)
+                self.assertEqual(record["installed_app_name"], APP)
+                self.assertEqual(Path(record["backup_path"]).name, PREVIOUS_APP)
+                self.assertTrue(self.app.exists())
+                self.assertFalse(previous.exists())
+                self.assertEqual(plistlib.loads(job.read_bytes()), login.agent_plist(self.root))
+                release.rollback_main(path)
+                release.rollback_main(path)  # A retry cannot reintroduce a duplicate.
+                self.assertTrue(previous.exists())
+                self.assertFalse(self.app.exists())
+                self.assertEqual(plistlib.loads(job.read_bytes()), old_job)
+                self.assertEqual(self.record()[1]["restored_app"], record["old_app"])
+                self.assertEqual(desktop["events"], ["quit", "visible", "quit", "visible"])
+
+    def test_rollback_reads_records_written_before_the_rename(self):
+        previous = self.app.with_name(PREVIOUS_APP)
+        self.app.rename(previous)
+        with self.desktop_fixture("stopped") as (release, options, _):
+            options.dry_run = True
+            with patch.object(release, "APP_NAME", PREVIOUS_APP):
+                release.release_main(options)
+            path, record = self.record()
+            del record["previous_app_name"], record["installed_app_name"]
+            path.write_text(json.dumps(record))
+            release.rollback_main(path)
+            self.assertEqual(self.record()[1]["status"], "rolled_back")
+            self.assertTrue((previous / "Contents/MacOS/old-only").is_symlink())
+            self.assertFalse(self.app.exists())
+
+    def test_rejects_duplicate_or_unrelated_previous_bundles(self):
+        previous = self.app.with_name(PREVIOUS_APP)
+        signed_app(previous, self.checkout)
+        output = self.deploy("first", success=False)
+        self.assertIn("Both app names exist", output)
+        self.untouched()
+        previous.rename(self.apps / "Copy.app")
+        signed_app(previous, self.checkout, bundle_id="dev.example.other")
+        output = self.deploy("first", success=False)
+        self.assertIn("Refusing an unrelated bundle", output)
+        self.untouched()
+
     def test_release_keeps_visible_and_manual_rollback_keeps_current_hidden_state(self):
         with self.desktop_fixture("visible") as (release, options, desktop):
             release.release_main(options)
@@ -331,7 +391,9 @@ class ReleaseTests(unittest.TestCase):
                 self.assert_restored()["rollback_app_state_before"], "hidden"
             )
 
-    def test_failed_release_restores_hidden_app_and_checkout(self):
+    def test_failed_rename_restores_hidden_app_and_checkout(self):
+        previous = self.app.with_name(PREVIOUS_APP)
+        self.app.rename(previous)
         with self.desktop_fixture("hidden", fail_smoke=True) as (
             release,
             options,
@@ -340,7 +402,11 @@ class ReleaseTests(unittest.TestCase):
             with self.assertRaisesRegex(release.ReleaseError, "Counts smoke"):
                 release.release_main(options)
             self.assertEqual(desktop["events"], ["quit", "hidden", "quit", "hidden"])
-            self.assertEqual(self.assert_restored()["status"], "failed_rolled_back")
+            record = self.record()[1]
+            self.assertEqual(record["status"], "failed_rolled_back")
+            self.assertEqual(self.git("rev-parse", "HEAD", cwd=self.checkout), self.base)
+            self.assertEqual(release.fingerprint(previous), record["old_app"])
+            self.assertFalse(self.app.exists())
 
     def test_release_defers_if_inbox_is_frontmost_at_quit(self):
         with self.desktop_fixture("visible") as (release, options, desktop):

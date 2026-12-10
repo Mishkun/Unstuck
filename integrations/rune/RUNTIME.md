@@ -140,10 +140,10 @@ formats; keep them local.
 python3 package.py --agent-home /absolute/path/to/agent-home
 ```
 
-This creates `build/Async Inbox Native.app`, ad-hoc signs it and verifies its
+This creates `build/Unstuck.app`, ad-hoc signs it and verifies its
 signature. The bundle launches the release-profile Mach-O directly through
 Launch Services. `--skip-build` packages an already-built release binary.
-The app uses the default macOS application icon.
+The app uses the C2 tray icon; its idle and waiting templates are bundled for the menu bar.
 
 The generated launcher pins:
 - the real absolute Bun executable path, checked against version **1.3.6**;
@@ -196,10 +196,10 @@ Installation is explicit:
 python3 package.py --agent-home /absolute/path/to/agent-home --skip-build --install
 ```
 
-The default destination is `~/Applications/Async Inbox Native.app`. An existing
+The default destination is `~/Applications/Unstuck.app`. An existing
 destination is refused, not overwritten. The copy is made with `ditto` and its
 signature is verified; a plain copy drops the launcher's signature.
-Agents do not install: the integrator runs `scripts/release` (see the repository README).
+Agents do not install: the integrator runs [`scripts/release`](../../scripts/README.md#existing-release-installations).
 
 `--bundle-id`, `--name`, `--output` and repeatable `--env KEY=VALUE` package a
 dev instance with its own identity; `scripts/dev-instance` uses them. For live
@@ -212,6 +212,20 @@ disposable vault, service, and browser directories. Use
 After installing and checking the
 native status item, run `python3 install_login.py` to enable hidden startup at
 the next login and retire the identified legacy tray app and its LaunchAgent.
+
+### Upgrade from Async Inbox Native
+
+The release script recognizes the old signed native bundle, replaces it at
+`Unstuck.app`, and retargets the existing login job for the standard
+`~/Applications` installation. Rollback restores the original bundle path and
+login target. The bundle ID, settings keys, and per-instance data paths are unchanged.
+
+For a manual upgrade, quit Async Inbox Native and move
+`~/Applications/Async Inbox Native.app` out of Applications before installing
+`Unstuck.app`. Keep the old bundle elsewhere for rollback. If login launch was
+enabled, run `python3 install_login.py` after installing the renamed app to
+point the same job at the new path for the next login. If you did not use
+login launch, this step is optional.
 
 ### Browser profile
 

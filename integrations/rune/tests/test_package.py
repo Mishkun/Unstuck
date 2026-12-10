@@ -67,6 +67,24 @@ class InstallKeepsSignature(unittest.TestCase):
 
 
 class PackageRoutes(unittest.TestCase):
+    def test_fresh_install_refuses_the_previous_bundle_before_building(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            apps = root / "Applications"
+            previous = apps / "Async Inbox Native.app"
+            previous.mkdir(parents=True)
+            args = ["package.py", "--agent-home", str(root), "--install", "--destination", str(apps)]
+            with (
+                patch.object(sys, "argv", args),
+                patch.object(package.subprocess, "run") as run,
+                patch.object(package.subprocess, "check_output") as output,
+                self.assertRaises(SystemExit),
+            ):
+                package.main()
+            run.assert_not_called()
+            output.assert_not_called()
+            self.assertEqual(list(apps.iterdir()), [previous])
+
     def test_native_route_is_opt_in_and_does_not_leak_into_a_reused_output(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp).resolve()
@@ -141,6 +159,11 @@ class PackageRoutes(unittest.TestCase):
                 )
             app = stage / package.APP_NAME
             info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
+            self.assertEqual(app.name, "Unstuck.app")
+            self.assertEqual(info["CFBundleName"], "Unstuck")
+            self.assertEqual(info["CFBundleDisplayName"], "Unstuck")
+            self.assertEqual(info["CFBundleIdentifier"], "dev.opencode.async-inbox.native")
+            self.assertEqual(info["CFBundleExecutable"], "opencode-inbox")
             self.assertEqual(
                 info["LSEnvironment"]["ASYNC_INBOX_CHECKOUT"], str(checkout)
             )

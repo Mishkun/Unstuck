@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Render Async Inbox scenes through Rune's headless renderer."""
+"""Render Unstuck scenes through Rune's headless renderer."""
 
 import argparse
 import hashlib

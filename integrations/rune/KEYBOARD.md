@@ -1,4 +1,4 @@
-# Async Inbox Native: screens and interactions
+# Unstuck: screens and interactions
 
 | Screen or state | What you can do |
 |---|---|
