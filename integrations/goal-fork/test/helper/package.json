@@ -1,0 +1,7 @@
+{
+  "name": "goal-fork-test-capability",
+  "private": true,
+  "type": "module",
+  "exports": { ".": "./index.ts" },
+  "dependencies": { "@opencode/plugin": "2.4.6" }
+}

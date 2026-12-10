@@ -1,0 +1,154 @@
+#!/usr/bin/env python3
+"""The Async Inbox test gate, with a pass cache keyed by git tree.
+
+  scripts/test-gate [--worktree DIR] [--force]
+
+Runs Bun tests (one process per file, a few at a time) in parallel with the Rust
+tests, then the packaging test. A pass is recorded for the worktree's HEAD tree
+and toolchain, but only when the worktree is clean, so the tree hash describes
+exactly what was tested. The next run for the same tree and toolchain, from a
+dev instance or from scripts/release, prints "tests cached <tree>" and skips.
+"""
+
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
+import json
+import os
+import shutil
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+SOURCE = Path(__file__).resolve().parents[1]
+BUN = os.environ.get("ASYNC_INBOX_BUN") or shutil.which("bun") or "bun"
+TOOLCHAIN = "1.99.1"
+CACHE = Path.home() / ".local/state/async-inbox-test-cache"
+BUN_JOBS = 3
+GATE_VERSION = "3"  # bump when the gate's test selection changes
+
+
+class GateError(Exception):
+    pass
+
+
+def out(*command, cwd=None):
+    return subprocess.run([str(c) for c in command], cwd=cwd, check=True,
+                          capture_output=True, text=True).stdout.strip()
+
+
+def toolchain():
+    rustc = out("rustup", "run", TOOLCHAIN, "rustc", "--version")
+    bun = out(BUN, "--version")
+    packaging = hashlib.sha256((SOURCE / "integrations/rune/tests/test_package.py").read_bytes()
+                               + (SOURCE / "integrations/rune/package.py").read_bytes()).hexdigest()[:16]
+    key = json.dumps({"gate": GATE_VERSION, "rustc": rustc, "bun": bun, "packaging": packaging}, sort_keys=True)
+    return key, hashlib.sha256(key.encode()).hexdigest()[:16]
+
+
+def tree_of(worktree):
+    return out("git", "-C", worktree, "rev-parse", "HEAD^{tree}")
+
+
+def clean(worktree):
+    return not out("git", "-C", worktree, "status", "--porcelain", "--untracked-files=no")
+
+
+def entry(tree, key_hash):
+    return CACHE / f"{tree}-{key_hash}.json"
+
+
+def cached(worktree):
+    """The cache record for this worktree, or None. Dirty worktrees never hit."""
+    if not clean(worktree):
+        return None
+    _, key_hash = toolchain()
+    path = entry(tree_of(worktree), key_hash)
+    return json.loads(path.read_text()) if path.is_file() else None
+
+
+def run_logged(name, command, cwd, timeout):
+    started = time.monotonic()
+    result = subprocess.run([str(c) for c in command], cwd=cwd, capture_output=True,
+                            text=True, timeout=timeout)
+    return name, result.returncode, result.stdout + result.stderr, time.monotonic() - started
+
+
+def run_tests(worktree):
+    worktree = Path(worktree)
+    files = [f for f in out("git", "-C", worktree, "ls-files", "--", "tests/*.test.ts",
+                            "integrations/rune/*.test.ts").splitlines()]
+    print("Bun test files:", *files, sep="\n  ", flush=True)
+    started = time.monotonic()
+    timings = {}
+
+    def bun_all():
+        t0 = time.monotonic()
+        with ThreadPoolExecutor(BUN_JOBS) as pool:
+            results = list(pool.map(lambda f: run_logged(f, [BUN, "test", f"./{f}"], worktree, 120), files))
+        failed = [(n, o) for n, code, o, _ in results if code]
+        return "bun", failed, time.monotonic() - t0, len(files)
+
+    def rust():
+        name, code, output, took = run_logged(
+            "rust", ["rustup", "run", TOOLCHAIN, "cargo", "test", "--locked"],
+            worktree / "integrations/rune", 1800)
+        return "rust", ([("cargo test", output)] if code else []), took, 1
+
+    with ThreadPoolExecutor(2) as pool:
+        results = list(pool.map(lambda f: f(), [bun_all, rust]))
+    failures = []
+    for name, failed, took, count in results:
+        timings[name] = round(took, 1)
+        failures += failed
+    name, code, output, took = run_logged(
+        "packaging", [sys.executable, SOURCE / "integrations/rune/tests/test_package.py"], SOURCE, 120)
+    timings["packaging"] = round(took, 1)
+    if code:
+        failures.append(("packaging", output))
+    timings["total"] = round(time.monotonic() - started, 1)
+    if failures:
+        detail = "\n".join(f"--- {n}\n{o[-3000:]}" for n, o in failures)
+        raise GateError(f"{len(failures)} test group(s) failed: {[n for n, _ in failures]}\n{detail}")
+    return {"bun_files": len(files), "timings_s": timings}
+
+
+def gate(worktree, by, force=False):
+    """Run (or reuse) the gate for a worktree. Returns a dict describing what happened."""
+    worktree = Path(worktree).resolve()
+    tree = tree_of(worktree)
+    key, key_hash = toolchain()
+    if not force and (hit := cached(worktree)):
+        print(f"tests cached {tree} (passed {hit['passed_at']} by {hit['by']})", flush=True)
+        return {"cached": True, "tree": tree, **hit}
+    result = run_tests(worktree)
+    record = {"tree": tree, "toolchain": json.loads(key), "passed_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+              "by": by, **result}
+    if clean(worktree) and tree_of(worktree) == tree:
+        CACHE.mkdir(parents=True, exist_ok=True)
+        tmp = entry(tree, key_hash).with_suffix(".tmp")
+        tmp.write_text(json.dumps(record, indent=2) + "\n")
+        tmp.replace(entry(tree, key_hash))
+        print(f"tests passed {tree}; recorded", flush=True)
+    else:
+        print(f"tests passed {tree}; not recorded (worktree has uncommitted changes)", flush=True)
+    return {"cached": False, **record}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--worktree", default=os.getcwd())
+    parser.add_argument("--force", action="store_true", help="ignore the cache")
+    parser.add_argument("--by", default="test-gate")
+    args = parser.parse_args()
+    try:
+        result = gate(args.worktree, args.by, args.force)
+    except GateError as error:
+        print(error, file=sys.stderr)
+        sys.exit(1)
+    print(json.dumps({k: result[k] for k in ("cached", "tree", "timings_s") if k in result}))
+
+
+if __name__ == "__main__":
+    main()

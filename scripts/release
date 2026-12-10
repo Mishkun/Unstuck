@@ -1,0 +1,787 @@
+#!/usr/bin/env python3
+"""Merge accepted Async Inbox branches, install one release and record its rollback."""
+
+import argparse
+from contextlib import contextmanager
+from datetime import datetime, timezone
+import fcntl
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import plistlib
+import re
+import shlex
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+
+
+SOURCE = Path(__file__).resolve().parents[1]
+HOME = Path.home()
+DEFAULT_CHECKOUT = HOME / "projects/async-inbox-release"
+DEFAULT_APPS = HOME / "Applications"
+DEFAULT_AGENT_HOME = HOME / "Agent Home"
+DEFAULT_STATE = HOME / ".local/state/async-inbox-releases"
+BUN = shutil.which("bun") or "bun"
+OPENCODE = shutil.which("opencode") or "opencode"
+REMOTE_HOST = "none"
+REMOTE_CHECKOUT = ""
+REMOTE_BUN = ""
+REMOTE_OPENCODE = ""
+NATIVE_ROUTE_FILE = None
+CONFIG_ENV = "ASYNC_INBOX_RELEASE_CONFIG"
+APP_NAME = "Async Inbox Native.app"
+BUNDLE_ID = "dev.opencode.async-inbox.native"
+BINARY = Path("Contents/MacOS/opencode-inbox")
+RUNE = Path("integrations/rune")
+BACKGROUND_LAUNCH = "ASYNC_INBOX_BACKGROUND_LAUNCH"
+BACKGROUND_LAUNCH_VERSION_KEY = "AsyncInboxBackgroundLaunchVersion"
+
+# Query the exact installed process and its on-screen window without AX, screen
+# capture, AppleScript app resolution, or sending Activate/Reopen events.
+APP_CONTROL = r"""
+import AppKit
+import CoreGraphics
+
+func fail(_ message: String) -> Never {
+    print("error " + message)
+    exit(0)
+}
+
+let env = ProcessInfo.processInfo.environment
+let executable = URL(fileURLWithPath: env["RELEASE_APP_EXECUTABLE"]!)
+    .resolvingSymlinksInPath().path
+let matches = NSWorkspace.shared.runningApplications.filter {
+    !$0.isTerminated && $0.executableURL?.resolvingSymlinksInPath().path == executable
+}
+guard matches.count <= 1 else { fail("Multiple running processes for " + executable) }
+if let target = env["RELEASE_APP_QUIT_PID"] {
+    if let app = matches.first {
+        guard String(app.processIdentifier) == target else {
+            fail("Inbox process changed before quit")
+        }
+        guard let frontmost = NSWorkspace.shared.frontmostApplication else {
+            fail("Could not verify the frontmost app before Inbox quit")
+        }
+        guard !app.isActive, frontmost.processIdentifier != app.processIdentifier else {
+            fail("Inbox is frontmost; switch to another app before replacing it")
+        }
+        guard app.terminate() || app.isTerminated else {
+            fail("Could not request graceful Inbox quit")
+        }
+    }
+} else if let app = matches.first {
+    var visible = false
+    if !app.isHidden {
+        guard let windows = CGWindowListCopyWindowInfo(
+            [.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID
+        ) as? [[String: Any]] else {
+            fail("Could not read on-screen window metadata")
+        }
+        visible = windows.contains {
+            $0[kCGWindowOwnerPID as String] as? Int == Int(app.processIdentifier)
+                && $0[kCGWindowLayer as String] as? Int == 0
+        }
+    }
+    print("\(visible ? "visible" : "hidden") \(app.processIdentifier)")
+} else {
+    print("stopped")
+}
+"""
+
+
+class ReleaseError(Exception):
+    pass
+
+
+def configure():
+    global DEFAULT_CHECKOUT, DEFAULT_APPS, DEFAULT_AGENT_HOME, DEFAULT_STATE
+    global BUN, OPENCODE, REMOTE_HOST, REMOTE_CHECKOUT, REMOTE_BUN, REMOTE_OPENCODE
+    global NATIVE_ROUTE_FILE
+    if override := os.environ.get(CONFIG_ENV):
+        path = Path(override).expanduser()
+    else:
+        config_home = Path(os.environ.get("XDG_CONFIG_HOME") or HOME / ".config")
+        path = config_home / "async-inbox/release.json"
+        if not path.exists():
+            return False
+
+    with path.open() as file:
+        config = json.load(file)
+    local_paths = ("release_checkout", "app_dest", "agent_home", "state_dir", "bun", "opencode")
+    if not isinstance(config, dict) or not set(local_paths) <= config.keys() <= {*local_paths, "rex", "remote", "native_route_file"}:
+        raise ReleaseError("Invalid release profile fields; see scripts/README.md")
+    if any(not isinstance(config[key], str) or not Path(config[key]).expanduser().is_absolute()
+           for key in local_paths):
+        raise ReleaseError("Release profile requires absolute local paths")
+    (DEFAULT_CHECKOUT, DEFAULT_APPS, DEFAULT_AGENT_HOME, DEFAULT_STATE,
+     BUN, OPENCODE) = (Path(config[key]).expanduser() for key in local_paths)
+
+    if "native_route_file" in config:
+        route = config["native_route_file"]
+        if not isinstance(route, str) or not Path(route).expanduser().is_absolute():
+            raise ReleaseError("Release profile requires an absolute native route path")
+        NATIVE_ROUTE_FILE = Path(route).expanduser()
+
+    remote_config = config.get("remote")
+    if remote_config is not None:
+        if (not isinstance(remote_config, dict)
+                or set(remote_config) != {"host", "checkout", "bun", "opencode"}
+                or any(not isinstance(value, str) or not value or any(ord(c) < 32 for c in value)
+                       for value in remote_config.values())):
+            raise ReleaseError("Invalid remote release profile")
+        REMOTE_HOST, REMOTE_CHECKOUT, REMOTE_BUN, REMOTE_OPENCODE = (
+            remote_config[key] for key in ("host", "checkout", "bun", "opencode")
+        )
+        remote_checkout = Path(REMOTE_CHECKOUT)
+        if (not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.@-]*", REMOTE_HOST) or REMOTE_HOST == "none"
+                or not re.fullmatch(r"[A-Za-z0-9._/-]+", REMOTE_CHECKOUT)
+                or remote_checkout.is_absolute() or ".." in remote_checkout.parts
+                or not remote_checkout.parts or not Path(REMOTE_OPENCODE).is_absolute()
+                or not Path(REMOTE_BUN).parts or ".." in Path(REMOTE_BUN).parts):
+            raise ReleaseError("Invalid remote host or executable/checkout paths")
+    return True
+
+
+def check_config():
+    for path in (DEFAULT_CHECKOUT, DEFAULT_APPS, DEFAULT_AGENT_HOME):
+        if not path.is_dir():
+            raise ReleaseError("A configured local release directory is missing")
+    for path in (BUN, OPENCODE):
+        if not path.is_file() or not os.access(path, os.X_OK):
+            raise ReleaseError("A configured local executable is unavailable")
+    if NATIVE_ROUTE_FILE is not None and not NATIVE_ROUTE_FILE.is_file():
+        raise ReleaseError("Configured native route file is missing")
+    result = subprocess.run(
+        ["git", "--no-optional-locks", "-C", DEFAULT_CHECKOUT, "rev-parse", "--show-toplevel"],
+        text=True, capture_output=True,
+    )
+    if result.returncode or Path(result.stdout.strip()).resolve() != DEFAULT_CHECKOUT.resolve():
+        raise ReleaseError("Configured local release checkout is not a Git worktree root")
+    print("Release profile and local targets verified; no changes made or remote contacted.")
+
+
+def stamp():
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def run(*command, cwd=None, capture=False, input=None, timeout=None, env=None):
+    result = subprocess.run(
+        [str(arg) for arg in command], cwd=cwd, input=input, check=True,
+        text=True, stdout=subprocess.PIPE if capture else None,
+        timeout=timeout, env=env,
+    )
+    return result.stdout.strip() if capture else None
+
+
+def git(checkout, *command):
+    return run("git", "-C", checkout, *command, capture=True)
+
+
+def clean_head(checkout):
+    if git(checkout, "status", "--porcelain", "--untracked-files=all"):
+        raise ReleaseError(f"Release checkout is dirty: {checkout}")
+    return git(checkout, "rev-parse", "HEAD")
+
+
+@contextmanager
+def release_lock(checkout):
+    if Path(git(checkout, "rev-parse", "--show-toplevel")).resolve() != checkout:
+        raise ReleaseError(f"Use the root of the release checkout: {checkout}")
+    git_dir = Path(git(checkout, "rev-parse", "--absolute-git-dir"))
+    with (git_dir / "async-inbox-release.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise ReleaseError(f"A release or rollback is already running for {checkout}") from error
+        yield
+
+
+def digest_file(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as file:
+        for chunk in iter(lambda: file.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def digest_tree(root):
+    """Hash relative names, modes, file contents, symlink targets and copied xattrs."""
+    digest = hashlib.sha256()
+    for path in [root, *sorted(root.rglob("*"))]:
+        mode = path.lstat().st_mode
+        attributes = {}
+        for name in run("/usr/bin/xattr", "-s", path, capture=True).splitlines():
+            # Gatekeeper assigns provenance on access. Ad-hoc signing can add an
+            # empty CMS slot, which ditto omits. Keep the actual signing data.
+            if name == "com.apple.provenance":
+                continue
+            value = "".join(run("/usr/bin/xattr", "-spx", name, path, capture=True).split())
+            if name != "com.apple.cs.CodeSignature" or value:
+                attributes[name] = value
+        content = None
+        if stat.S_ISLNK(mode):
+            content = os.readlink(path)
+        elif stat.S_ISREG(mode):
+            content = digest_file(path)
+        elif not stat.S_ISDIR(mode):
+            raise ReleaseError(f"Unexpected bundle entry: {path}")
+        entry = [path.relative_to(root).as_posix(), mode, content, attributes]
+        digest.update((json.dumps(entry, sort_keys=True) + "\n").encode())
+    return digest.hexdigest()
+
+
+def fingerprint(app):
+    if not app.is_dir() or app.is_symlink():
+        raise ReleaseError(f"Expected an installed app directory: {app}")
+    run("/usr/bin/codesign", "--verify", "--deep", "--strict", app)
+    return {"binary_sha256": digest_file(app / BINARY), "tree_sha256": digest_tree(app)}
+
+
+def require_fingerprint(app, expected):
+    actual = fingerprint(app)
+    if actual != expected:
+        raise ReleaseError(f"Signed bundle fingerprint does not match: {app}")
+    return actual
+
+
+def load_installer():
+    # Load before switching checkout: a rollback SHA may predate package.install.
+    sys.dont_write_bytecode = True
+    spec = importlib.util.spec_from_file_location("rune_package", SOURCE / RUNE / "package.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.install
+
+
+def load_gate():
+    from importlib.machinery import SourceFileLoader
+    sys.dont_write_bytecode = True
+    return SourceFileLoader("test_gate", str(SOURCE / "scripts/test-gate")).load_module()
+
+
+def running(app):
+    processes = run("/bin/ps", "-axww", "-o", "comm=", capture=True)
+    return str(app / BINARY) in processes.splitlines()
+
+
+def wait_for_app(app, wanted, deadline):
+    while running(app) != wanted:
+        if time.monotonic() >= deadline:
+            state = "did not launch" if wanted else "is still running; it may have an unsaved draft"
+            raise ReleaseError(f"{app} {state}")
+        time.sleep(0.25)
+
+
+def app_control(app, quit_pid=None):
+    env = {**os.environ, "RELEASE_APP_EXECUTABLE": str(app / BINARY)}
+    env.pop("RELEASE_APP_QUIT_PID", None)
+    if quit_pid is not None:
+        env["RELEASE_APP_QUIT_PID"] = str(quit_pid)
+    result = run("/usr/bin/swift", "-e", APP_CONTROL, env=env, capture=True, timeout=20)
+    if result.startswith("error "):
+        raise ReleaseError(result.removeprefix("error "))
+    return result
+
+
+def app_state(app):
+    fields = app_control(app).split()
+    if fields == ["stopped"] and not running(app):
+        return "stopped", None
+    if len(fields) == 2 and fields[0] in ("hidden", "visible") and fields[1].isdigit():
+        return fields[0], int(fields[1])
+    raise ReleaseError(f"Could not determine window state for {app}")
+
+
+def quit_app(app, pid):
+    if pid is not None:
+        app_control(app, quit_pid=pid)
+    wait_for_app(app, False, time.monotonic() + 20)
+
+
+def supports_background_launch(app):
+    # Older signed backups may activate themselves even when open passes -g.
+    # Only a bundle advertising the hidden/visible non-raising contract may start.
+    with (app / "Contents/Info.plist").open("rb") as file:
+        version = plistlib.load(file).get(BACKGROUND_LAUNCH_VERSION_KEY)
+    return type(version) is int and version == 1
+
+
+def replace_app(install, source, app, expected, *, dry_run):
+    # Verify a staged ditto copy before moving the currently installed bundle.
+    with tempfile.TemporaryDirectory(prefix=".async-inbox-install-", dir=app.parent) as temp:
+        staged = Path(temp) / APP_NAME
+        previous = Path(temp) / "previous.app"
+        install(source, staged)
+        require_fingerprint(staged, expected)
+        if not dry_run and running(app):
+            raise ReleaseError(f"{app} started again before it could be replaced")
+        if app.exists():
+            app.rename(previous)
+        try:
+            staged.rename(app)
+        except OSError:
+            if previous.exists():
+                previous.rename(app)
+            raise
+
+
+def remote(host, script, *, capture=False):
+    return run(
+        "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", host, "/bin/sh", "-s",
+        input=f'set -eu\ncd "$HOME"/{shlex.quote(REMOTE_CHECKOUT)}\n{script}\n',
+        capture=capture, timeout=180,
+    )
+
+
+REMOTE_CLEAN = (
+    'status=$(git status --porcelain --untracked-files=all)\nif [ -n "$status" ]; then '
+    'echo "Remote release checkout is dirty: $PWD" >&2; exit 1; fi'
+)
+
+
+def plugin_active(payload, checkout):
+    entries = json.loads(payload)["data"]
+    if not any(
+        entry.get("id") == "opencode-async-inbox"
+        and (entry.get("state") or {}).get("status") == "active"
+        and (entry.get("source") or {}).get("path") == str(checkout)
+        for entry in entries
+    ):
+        raise ReleaseError(f"opencode-async-inbox is not active from {checkout}")
+
+
+def within(path, root):
+    if path.is_relative_to(root):
+        return True
+    if root.exists():
+        # macOS can spell the same directory with different case or a firmlink.
+        return any(parent.exists() and parent.samefile(root) for parent in (path, *path.parents))
+    return False
+
+
+def validate_options(options):
+    checkout = options.release_checkout
+    app = options.app_dest / APP_NAME
+    if options.dry_run:
+        real_paths = (DEFAULT_CHECKOUT.resolve(), DEFAULT_APPS.resolve(), DEFAULT_STATE.resolve())
+        for path in (checkout, options.app_dest, options.state_dir):
+            if any(within(path, real) for real in real_paths):
+                raise ReleaseError("Dry run requires checkout, app and state paths outside the real release paths")
+        options.remote_host = "none"
+        options.no_reload = True
+        options.no_launch = True
+    if options.remote_host not in {"none", REMOTE_HOST}:
+        raise ReleaseError("Remote release host requires its matching release profile")
+    if app.is_symlink():
+        raise ReleaseError(f"App bundle cannot be a symlink: {app}")
+    if (within(options.state_dir, checkout) or within(options.state_dir, app)
+            or within(app, checkout) or within(checkout, app)):
+        raise ReleaseError("The release checkout, app bundle and state directory must be separate")
+    return options
+
+
+class Release:
+    def __init__(self, options, record, record_path):
+        self.options = options
+        self.checkout = options.release_checkout
+        self.app = options.app_dest / APP_NAME
+        self.host = options.remote_host if options.remote_host != "none" else None
+        self.record = record
+        self.record_path = record_path
+        self.backup = record_path.parent / "backup" / APP_NAME
+        self.install = load_installer()
+
+    def save(self):
+        temporary = self.record_path.with_suffix(".tmp")
+        temporary.write_text(json.dumps(self.record, indent=2) + "\n")
+        temporary.replace(self.record_path)
+
+    @contextmanager
+    def step(self, name):
+        print(f"==> {name}", flush=True)
+        step = {"name": name, "started_at": stamp(), "result": "running"}
+        self.record["steps"].append(step)
+        self.save()
+        try:
+            yield
+        except (Exception, KeyboardInterrupt) as error:
+            step.update(result="failed", error=str(error))
+            raise
+        else:
+            step["result"] = "passed"
+        finally:
+            step["finished_at"] = stamp()
+            self.save()
+
+    def skipped(self, name, reason):
+        self.record["steps"].append({"name": name, "result": "skipped", "reason": reason})
+        self.save()
+
+    def check_remote(self):
+        sha, path = remote(
+            self.host, f"{REMOTE_CLEAN}\ngit rev-parse HEAD\npwd -P", capture=True,
+        ).splitlines()
+        return {"sha": sha, "path": path}
+
+    def switch_local(self, target, expected):
+        if clean_head(self.checkout) != expected:
+            raise ReleaseError(f"Release checkout HEAD changed since preflight: {self.checkout}")
+        if target != expected:
+            git(self.checkout, "switch", "--detach", target)
+        if git(self.checkout, "rev-parse", "HEAD") != target:
+            raise ReleaseError(f"Could not verify local checkout SHA: {target}")
+        self.dependencies(self.checkout)
+        clean_head(self.checkout)
+
+    def switch_remote(self, target, expected):
+        bun = shlex.quote(REMOTE_BUN)
+        if not Path(REMOTE_BUN).is_absolute():
+            bun = '"$HOME"/' + bun
+        remote(self.host, f"""
+{REMOTE_CLEAN}
+test "$(git rev-parse HEAD)" = {shlex.quote(expected)}
+git switch --detach {shlex.quote(target)}
+{bun} install --frozen-lockfile
+test "$(git rev-parse HEAD)" = {shlex.quote(target)}
+{REMOTE_CLEAN}
+""")
+
+    @staticmethod
+    def dependencies(checkout):
+        if (checkout / "bun.lock").is_file():
+            run(BUN, "install", "--frozen-lockfile", cwd=checkout, timeout=180)
+
+    def tests(self, worktree):
+        with self.step("install test dependencies"):
+            self.dependencies(worktree)
+        if override := os.environ.get("RELEASE_TEST_CMD"):
+            with self.step("test override"):
+                run("/bin/sh", "-ec", override, cwd=worktree, timeout=1800)
+            return
+        # Bun (one process per file) in parallel with Rust, then packaging; a pass for the
+        # same git tree and toolchain (from a dev instance or an earlier release) is reused.
+        with self.step("tests (Bun + Rust + packaging, cached by tree)"):
+            try:
+                gate = load_gate()
+                gate.BUN = BUN
+                result = gate.gate(worktree, by=f"release {self.record_path.parent.name}")
+            except Exception as error:
+                raise ReleaseError(str(error)) from error
+            self.record["tests"] = {k: result.get(k) for k in ("cached", "tree", "passed_at", "by", "timings_s")}
+
+    def candidate(self, branches, base):
+        with tempfile.TemporaryDirectory(prefix="async-inbox-merge-") as temp:
+            worktree = Path(temp) / "checkout"
+            with self.step("prepare detached merge worktree"):
+                refs = [f"refs/heads/{branch}" for branch in branches]
+                for ref in refs:
+                    git(SOURCE, "check-ref-format", ref)
+                shas = [git(SOURCE, "rev-parse", "--verify", f"{ref}^{{commit}}") for ref in refs]
+                run("git", "-C", self.checkout, "fetch", "--no-tags", "--no-write-fetch-head",
+                    "--no-auto-maintenance", SOURCE, *shas)
+                git(self.checkout, "worktree", "add", "--detach", worktree, base)
+            try:
+                for branch, sha in zip(branches, shas):
+                    with self.step(f"merge {branch}"):
+                        try:
+                            run("git", "merge", "--no-ff", "-m", f"Merge release branch {branch}",
+                                sha, cwd=worktree)
+                        except subprocess.CalledProcessError as error:
+                            raise ReleaseError(f"Merge failed for {branch}; the release checkout was not switched") from error
+                merged = git(worktree, "rev-parse", "HEAD")
+                self.record.update(merged_sha=merged, branch_shas=dict(zip(branches, shas)))
+                self.tests(worktree)
+                return merged
+            finally:
+                git(self.checkout, "worktree", "remove", "--force", worktree)
+
+    def build(self, candidate):
+        env = os.environ.copy()
+        env["CARGO_TARGET_DIR"] = str(self.checkout / RUNE / "target")
+        env["RELEASE_BUILD_APP"] = str(candidate)
+        if override := env.get("RELEASE_BUILD_CMD"):
+            run("/bin/sh", "-ec", override, cwd=self.checkout, env=env, timeout=1800)
+        else:
+            # This tool's packager builds the release checkout, which may predate it.
+            route_args = ["--native-route-file", NATIVE_ROUTE_FILE] if NATIVE_ROUTE_FILE else []
+            run(sys.executable, SOURCE / RUNE / "package.py", "--agent-home", self.options.agent_home,
+                "--bun", BUN, "--output", candidate.parent,
+                "--checkout", self.checkout, *route_args,
+                cwd=self.checkout / RUNE, env=env, timeout=1800)
+        with (candidate / "Contents/Info.plist").open("rb") as file:
+            info = plistlib.load(file)
+        if (info["CFBundleIdentifier"] != BUNDLE_ID
+                or info["LSEnvironment"]["ASYNC_INBOX_CHECKOUT"] != str(self.checkout)):
+            raise ReleaseError(f"Candidate bundle does not pin the release checkout: {candidate}")
+        return fingerprint(candidate)
+
+    def plugins(self):
+        if self.options.no_reload:
+            self.skipped("reload and verify plugins", "reload disabled")
+            return
+        with self.step("reload and verify plugins"):
+            run(OPENCODE, "reload", cwd=self.checkout, timeout=60)
+            if self.host:
+                remote(self.host, f"{shlex.quote(REMOTE_OPENCODE)} reload")
+            plugin_active(run(OPENCODE, "api", "get", "/api/plugin", cwd=self.checkout,
+                              capture=True, timeout=60), self.checkout)
+            if self.host:
+                plugin_active(remote(self.host, f"{shlex.quote(REMOTE_OPENCODE)} api get /api/plugin", capture=True),
+                              self.record["remote_previous"]["path"])
+
+    def launch(self, state, *, rollback=False):
+        name = "rollback launch" if rollback else "launch"
+        if self.options.no_launch:
+            self.skipped(name, "launch disabled")
+            return False
+        if state not in ("hidden", "visible"):
+            self.skipped(name, "app was stopped" if state == "stopped" else "previous window state unknown")
+            return False
+        if running(self.app):
+            self.skipped(name, "app is already running")
+            return False
+        if not supports_background_launch(self.app):
+            reason = "restored bundle predates non-raising startup; leaving it stopped"
+            print(f"{self.app}: {reason}", file=sys.stderr)
+            self.skipped(name, reason)
+            return False
+        with self.step(name):
+            # -n avoids a Reopen event (which can activate a concurrently opened
+            # instance). The native startup contract handles actual window ordering.
+            run("/usr/bin/open", "-g", "-n", "--env", f"{BACKGROUND_LAUNCH}={state}",
+                self.app, timeout=20)
+            wait_for_app(self.app, True, time.monotonic() + 20)
+        return True
+
+    def deploy(self, branches):
+        record = self.record
+        with self.step("preflight"):
+            base = clean_head(self.checkout)
+            record.update(branches=branches, base_sha=base, local_previous_sha=base)
+            record["remote_previous"] = self.check_remote() if self.host else None
+        merged = self.candidate(branches, base)
+        if self.host and self.check_remote() != record["remote_previous"]:
+            raise ReleaseError("Remote release checkout changed during tests")
+
+        with self.step("switch local checkout"):
+            self.switch_local(merged, base)
+        with tempfile.TemporaryDirectory(prefix="candidate-", dir=self.record_path.parent) as temp:
+            candidate = Path(temp) / APP_NAME
+            with self.step("build"):
+                record["new_app"] = self.build(candidate)
+            with self.step("backup"):
+                record["old_app"] = fingerprint(self.app)
+                self.backup.parent.mkdir()
+                self.install(self.app, self.backup)
+                require_fingerprint(self.backup, record["old_app"])
+                record["backup_path"] = str(self.backup)
+            if self.options.dry_run:
+                self.skipped("graceful quit", "dry run")
+            else:
+                with self.step("graceful quit"):
+                    state, pid = app_state(self.app)
+                    record["app_state_before"] = state
+                    self.save()
+                    if pid is not None and not self.options.no_launch and not supports_background_launch(candidate):
+                        raise ReleaseError("Candidate lacks the non-raising startup contract")
+                    quit_app(self.app, pid)
+            with self.step("install"):
+                require_fingerprint(self.app, record["old_app"])
+                replace_app(self.install, candidate, self.app, record["new_app"],
+                            dry_run=self.options.dry_run)
+        launched = self.launch(record.get("app_state_before"))
+
+        if self.host:
+            with self.step("switch remote checkout"):
+                ref = f"refs/heads/release/{self.record_path.parent.name}"
+                run("git", "push", f"{self.host}:{REMOTE_CHECKOUT}", f"{merged}:{ref}",
+                    cwd=self.checkout, timeout=180)
+                record["remote_ref"] = ref
+                self.switch_remote(merged, record["remote_previous"]["sha"])
+        self.plugins()
+        with self.step("smoke"):
+            record["installed_app"] = require_fingerprint(self.app, record["new_app"])
+            if launched and not running(self.app):
+                raise ReleaseError(f"Installed process is no longer running: {self.app / BINARY}")
+            if not self.options.dry_run:
+                # Right after a reload the plugin RPC can be briefly unavailable.
+                deadline = time.monotonic() + 45
+                while True:
+                    try:
+                        counts = json.loads(run(BUN, self.checkout / "src/menubar/counts.ts",
+                                                cwd=self.options.agent_home, capture=True, timeout=60))
+                        break
+                    except (subprocess.CalledProcessError, ValueError):
+                        if time.monotonic() >= deadline:
+                            raise
+                        time.sleep(3)
+                if not all(type(counts.get(key)) is int and counts[key] >= 0
+                           for key in ("blockers", "others")):
+                    raise ReleaseError("Counts smoke did not return valid blockers and others totals")
+                record["counts"] = counts
+
+    def attempted(self, name):
+        return any(step["name"] == name and step["result"] != "skipped"
+                   for step in self.record["steps"])
+
+    def rollback(self, automatic=False):
+        record = self.record
+        merged = record["merged_sha"]
+        previous = record["local_previous_sha"]
+        has_backup = "backup_path" in record
+        with self.step("rollback preflight"):
+            current = clean_head(self.checkout)
+            if current not in (previous, merged):
+                raise ReleaseError(f"Local checkout is at {current}, outside this release")
+            if self.host and (not automatic or self.attempted("switch remote checkout")):
+                current_remote = self.check_remote()
+                if current_remote["path"] != record["remote_previous"]["path"]:
+                    raise ReleaseError("Resolved remote checkout differs from the release record")
+                remote_current = current_remote["sha"]
+                remote_previous = record["remote_previous"]["sha"]
+                if remote_current not in (remote_previous, merged):
+                    raise ReleaseError(f"Remote checkout is at {remote_current}, outside this release")
+            else:
+                remote_current = remote_previous = None
+            restore_app = False
+            if has_backup:
+                require_fingerprint(self.backup, record["old_app"])
+                if self.app.exists():
+                    installed = fingerprint(self.app)
+                    if installed not in (record["old_app"], record["new_app"]):
+                        raise ReleaseError("Installed app does not match this release or its backup")
+                    restore_app = installed != record["old_app"]
+                else:
+                    restore_app = True
+        if restore_app and not self.options.dry_run:
+            with self.step("rollback graceful quit"):
+                state, pid = app_state(self.app)
+                if not automatic:
+                    # Preserve the state at this cutover, even if the owner has
+                    # opened/closed Inbox since the original deployment.
+                    if pid is not None or "rollback_app_state_before" not in record:
+                        record["rollback_app_state_before"] = state
+                    self.save()
+                quit_app(self.app, pid)
+        if current != previous or (automatic and self.attempted("switch local checkout")):
+            with self.step("rollback local checkout"):
+                self.switch_local(previous, current)
+        if remote_current != remote_previous:
+            with self.step("rollback remote checkout"):
+                self.switch_remote(remote_previous, remote_current)
+        with self.step("verify restored checkouts"):
+            if clean_head(self.checkout) != previous:
+                raise ReleaseError(f"Local checkout did not stay at {previous}")
+            if remote_previous and self.check_remote()["sha"] != remote_previous:
+                raise ReleaseError(f"Remote checkout did not stay at {remote_previous}")
+        if restore_app:
+            with self.step("restore app"):
+                replace_app(self.install, self.backup, self.app, record["old_app"],
+                            dry_run=self.options.dry_run)
+        if has_backup:
+            with self.step("verify restored app"):
+                record["restored_app"] = require_fingerprint(self.app, record["old_app"])
+        state = record.get("app_state_before" if automatic else "rollback_app_state_before")
+        if restore_app or (state and "rolled_back_at" not in record):
+            self.launch(state, rollback=True)
+        if not automatic or self.attempted("reload and verify plugins"):
+            self.plugins()
+        record["rolled_back_at"] = stamp()
+
+
+def release_main(args):
+    options = validate_options(args)
+    with release_lock(options.release_checkout):
+        options.state_dir.mkdir(parents=True, exist_ok=True)
+        prefix = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ-")
+        directory = Path(tempfile.mkdtemp(prefix=prefix, dir=options.state_dir))
+        record_path = directory / "record.json"
+        record = {
+            "version": 1, "started_at": stamp(), "status": "in_progress", "steps": [],
+            "options": {
+                key: str(value) if isinstance(value, Path) else value
+                for key, value in vars(options).items() if key != "branches"
+            },
+        }
+        if options.remote_host != "none":
+            record["remote_checkout"] = REMOTE_CHECKOUT
+        release = Release(options, record, record_path)
+        try:
+            release.deploy(options.branches)
+            record["status"] = "installed"
+        except (Exception, KeyboardInterrupt):
+            record["status"] = "failed"
+            if release.attempted("switch local checkout"):
+                try:
+                    release.rollback(automatic=True)
+                    record["status"] = "failed_rolled_back"
+                except (Exception, KeyboardInterrupt) as error:
+                    print(f"Automatic rollback did not complete: {error}", file=sys.stderr)
+            raise
+        finally:
+            record["finished_at"] = stamp()
+            release.save()
+            print(f"Release record: {record_path}", flush=True)
+
+
+def rollback_main(record_path):
+    record = json.loads(record_path.read_text())
+    if record.get("version") != 1 or "merged_sha" not in record:
+        raise ReleaseError("Record does not describe a rollback-capable release")
+    options = argparse.Namespace(**record["options"])
+    for key in ("app_dest", "release_checkout", "agent_home", "state_dir"):
+        setattr(options, key, absolute(getattr(options, key)))
+    validate_options(options)
+    if options.remote_host != "none" and record.get("remote_checkout", REMOTE_CHECKOUT) != REMOTE_CHECKOUT:
+        raise ReleaseError("Remote checkout differs from the release record")
+    with release_lock(options.release_checkout):
+        release = Release(options, record, record_path)
+        if not release.attempted("switch local checkout"):
+            raise ReleaseError("The release stopped before switching the checkout; nothing to roll back")
+        release.rollback()
+        record["status"] = "rolled_back"
+        release.save()
+        print(f"Rolled back; release record: {record_path}", flush=True)
+
+
+def absolute(path):
+    return Path(path).expanduser().resolve()
+
+
+def main():
+    if sys.argv[1:] == ["--check-config"]:
+        if not configure():
+            raise ReleaseError(f"No release profile found; see scripts/README.md or set {CONFIG_ENV}")
+        check_config()
+        return
+    configure()
+    if sys.argv[1:2] == ["rollback"]:
+        parser = argparse.ArgumentParser(prog="scripts/release rollback")
+        parser.add_argument("record", type=absolute)
+        rollback_main(parser.parse_args(sys.argv[2:]).record)
+        return
+    parser = argparse.ArgumentParser(description=__doc__, epilog="Checks: scripts/release --check-config. Rollback: scripts/release rollback RECORD.")
+    parser.add_argument("--app-dest", type=absolute, default=DEFAULT_APPS.resolve())
+    parser.add_argument("--release-checkout", type=absolute, default=DEFAULT_CHECKOUT.resolve())
+    parser.add_argument("--agent-home", type=absolute, default=DEFAULT_AGENT_HOME.resolve())
+    parser.add_argument("--state-dir", type=absolute, default=DEFAULT_STATE.resolve())
+    parser.add_argument("--remote-host", choices=sorted({"none", REMOTE_HOST}), default=REMOTE_HOST)
+    parser.add_argument("--no-reload", action="store_true")
+    parser.add_argument("--no-launch", action="store_true")
+    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("branches", nargs="+")
+    release_main(parser.parse_args())
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (Exception, KeyboardInterrupt) as error:
+        print(f"Release stopped: {error}", file=sys.stderr)
+        sys.exit(1)

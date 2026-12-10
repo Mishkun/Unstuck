@@ -1,0 +1,548 @@
+#!/usr/bin/env python3
+"""Per-task dev instance of Async Inbox: own app, own private OpenCode, own data.
+
+  scripts/dev-instance up <task> [--agent-home DIR] [--remote] [--no-build] [--seed]
+                                            # rerun to rebuild + restart the app
+  scripts/dev-instance status [<task>]
+  scripts/dev-instance seed <task>          # disposable sessions + one message of each kind
+  scripts/dev-instance reload <task>        # reload only this instance's private OpenCode
+  scripts/dev-instance api <task> <METHOD> <PATH> [opencode api args...]
+  scripts/dev-instance snapshot <task>      # path of the app's saved queue (for scripts/scenes)
+  scripts/dev-instance down <task>          # stop app + server(s), remove all instance data
+
+Run it from the worktree you are testing: the app bundle, its bridge and the
+plugin all come from that worktree. The dev app starts without a window; its
+status item can be opened by a person. The user's installed app, its caches and
+shared OpenCode service data is never read or written,
+reloaded or restarted.
+"""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import plistlib
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import time
+
+REPO = Path(__file__).resolve().parents[1]
+RUNE = REPO / "integrations/rune"
+OPENCODE = os.environ.get("ASYNC_INBOX_OPENCODE") or shutil.which("opencode") or "opencode"
+BUN_VERSION = "1.3.6"
+BASE_ID = "dev.opencode.async-inbox.native"
+STATE = Path.home() / ".local/state/async-inbox-dev"
+REMOTE_HOST = os.environ.get("ASYNC_INBOX_DEV_REMOTE_HOST", "")
+REMOTE_STATE = ".local/state/async-inbox-dev"  # relative to remote $HOME
+LSREGISTER = (
+    "/System/Library/Frameworks/CoreServices.framework/Frameworks/"
+    "LaunchServices.framework/Support/lsregister"
+)
+
+
+def fail(message):
+    print(f"dev-instance: {message}", file=sys.stderr)
+    sys.exit(1)
+
+
+def task_name(value):
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,39}", value):
+        raise argparse.ArgumentTypeError("task: 1-40 chars of a-z, 0-9 and '-'")
+    return value
+
+
+class Instance:
+    def __init__(self, task):
+        self.task = task
+        self.root = STATE / task
+        self.bundle_id = f"{BASE_ID}.dev.{task}"
+        self.name = f"Inbox dev {task}"
+        self.oc = self.root / "opencode"
+        self.service_file = self.oc / "state/opencode/service.json"
+        self.sources = self.root / "sources.json"
+        self.vault = self.root / "vault"
+        self.record = self.root / "instance.json"
+        self.cache = Path.home() / "Library/Caches" / self.bundle_id
+        self.build = RUNE / "build/dev" / task
+        self.app = self.build / f"{self.name}.app"
+
+    def load(self):
+        try:
+            return json.loads(self.record.read_text())
+        except FileNotFoundError:
+            return None
+
+    def save(self, data):
+        self.record.write_text(json.dumps(data, indent=2) + "\n")
+
+    def server_env(self, root=None):
+        """Every OpenCode location points inside the instance; no ambient config."""
+        root = root or self.oc
+        return {
+            "HOME": str(root / "home"),
+            "TMPDIR": str(root / "tmp"),
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+            "XDG_CONFIG_HOME": str(root / "config"),
+            "XDG_DATA_HOME": str(root / "data"),
+            "XDG_CACHE_HOME": str(root / "cache"),
+            "XDG_STATE_HOME": str(root / "state"),
+            "OPENCODE_DISABLE_UPDATE": "1",
+        }
+
+
+def server_config(checkout, vault):
+    plugins = []
+    goal = Path(checkout) / "integrations/goal-fork"
+    if goal.is_dir():
+        plugins += ["-opencode.goal", str(goal)]
+    plugins.append(
+        {
+            "package": str(checkout),
+            "options": {"projectRoot": str(vault), "idleHandoff": False},
+        }
+    )
+    return {"plugins": plugins, "autoupdate": False, "share": "disabled"}
+
+
+def shared_service_url():
+    try:
+        info = json.loads(
+            (Path.home() / ".local/state/opencode/service.json").read_text()
+        )
+        return info.get("url")
+    except (OSError, ValueError):
+        return None
+
+
+def alive(pid):
+    if not pid:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def command_of(pid):
+    out = subprocess.run(
+        ["ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True
+    )
+    return out.stdout.strip()
+
+
+def make_vault(vault):
+    if (vault / ".git").exists():
+        return
+    vault.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "init", "-q", str(vault)], check=True)
+    for slug, title in [("dev-sample", "Dev sample project"), ("dev-second", "Second dev project")]:
+        project = vault / "projects" / slug
+        project.mkdir(parents=True, exist_ok=True)
+        context = (
+            "\n## Goal\nReview a build in one place.\n\n## Fear\nA required check may be missed.\n"
+            "\n## Done when\nThe owner accepts the checked result.\n"
+        ) if slug == "dev-sample" else ""
+        (project / "README.md").write_text(
+            f"---\ntype: project\ntitle: \"{title}\"\nstatus: in-progress\nareas: []\n"
+            f"opencode_sessions: []\nupdated: 2026-12-08\n---\n# {title}\n{context}"
+        )
+    (vault / ".archived").mkdir(exist_ok=True)
+    git = ["git", "-C", str(vault), "-c", "user.name=dev", "-c", "user.email=dev@localhost"]
+    subprocess.run(git + ["add", "-A"], check=True)
+    subprocess.run(git + ["commit", "-qm", "Disposable dev vault"], check=True)
+
+
+def start_server(inst, vault):
+    """Start (or reuse) the instance's private OpenCode. Returns service info."""
+    if inst.service_file.exists():
+        info = json.loads(inst.service_file.read_text())
+        if alive(info.get("pid")) and "opencode" in command_of(info["pid"]):
+            return info
+        inst.service_file.unlink()
+    env = inst.server_env()
+    for key in ("HOME", "TMPDIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"):
+        Path(env[key]).mkdir(parents=True, exist_ok=True)
+    env["OPENCODE_CONFIG_CONTENT"] = json.dumps(server_config(REPO, vault))
+    log = open(inst.root / "server.log", "ab")
+    subprocess.Popen(
+        [OPENCODE, "serve", "--service", "--hostname", "127.0.0.1", "--port", "0"],
+        cwd=vault,
+        env=env,
+        stdout=log,
+        stderr=log,
+        stdin=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    for _ in range(120):
+        if inst.service_file.exists():
+            try:
+                info = json.loads(inst.service_file.read_text())
+                if info.get("url"):
+                    break
+            except ValueError:
+                pass
+        time.sleep(0.25)
+    else:
+        fail(f"private OpenCode did not register; see {inst.root / 'server.log'}")
+    if info["url"] == shared_service_url():
+        fail("private OpenCode resolved to the shared service URL; refusing to continue")
+    wait_plugin(inst)
+    return info
+
+
+def api(inst, *args, check=True):
+    """Call this instance's private service only (isolated HOME/XDG, no ambient discovery)."""
+    out = subprocess.run(
+        [OPENCODE, "api", *args],
+        env=inst.server_env(),
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    if check and out.returncode:
+        fail(f"opencode api {' '.join(args)} failed: {out.stderr.strip()}")
+    return out
+
+
+def plugin_state(inst):
+    out = api(inst, "get", "/api/plugin", check=False)
+    try:
+        data = json.loads(out.stdout)["data"]
+    except (ValueError, KeyError):
+        return None
+    for plugin in data:
+        if plugin.get("id") == "opencode-async-inbox":
+            return plugin
+    return None
+
+
+def wait_plugin(inst):
+    for _ in range(80):
+        plugin = plugin_state(inst)
+        if plugin and plugin.get("state", {}).get("status") == "active":
+            if plugin.get("source", {}).get("path") != str(REPO):
+                fail(f"private service loaded the plugin from {plugin['source']['path']}, expected {REPO}")
+            return plugin
+        time.sleep(0.25)
+    fail(f"inbox plugin not active on the private service; see {inst.root / 'server.log'}")
+
+
+def find_bun():
+    for candidate in [
+        os.environ.get("ASYNC_INBOX_BUN"),
+        str(Path.home() / f".asdf/installs/bun/{BUN_VERSION}/bin/bun"),
+        shutil.which("bun"),
+    ]:
+        if candidate and Path(candidate).is_file():
+            real = Path(candidate).resolve()
+            version = subprocess.run([str(real), "--version"], capture_output=True, text=True).stdout.strip()
+            if version == BUN_VERSION:
+                return real
+    fail(f"Bun {BUN_VERSION} not found; set ASYNC_INBOX_BUN")
+
+
+def app_pids(inst):
+    exe = str(inst.app / "Contents/MacOS/opencode-inbox")
+    out = subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True, text=True)
+    pids = []
+    for line in out.stdout.splitlines():
+        pid, _, command = line.strip().partition(" ")
+        if command == exe or command.startswith(exe + " "):
+            pids.append(int(pid))
+    return pids
+
+
+def build_app(inst, vault, skip_build):
+    env_args = [
+        f"ASYNC_INBOX_SERVICE_FILE={inst.service_file}",
+        f"ASYNC_INBOX_SOURCES_FILE={inst.sources}",
+        f"XDG_CACHE_HOME={inst.root / 'cache'}",
+        f"XDG_CONFIG_HOME={inst.oc / 'config'}",
+        f"XDG_DATA_HOME={inst.oc / 'data'}",
+        f"XDG_STATE_HOME={inst.oc / 'state'}",
+    ]
+    if timings := os.environ.get("ASYNC_INBOX_PRESENT_TIMINGS"):
+        env_args.append(f"ASYNC_INBOX_PRESENT_TIMINGS={timings}")
+    cmd = [
+        sys.executable, str(RUNE / "package.py"),
+        "--agent-home", str(vault),
+        "--bun", str(find_bun()),
+        "--bundle-id", inst.bundle_id,
+        "--name", inst.name,
+        "--output", str(inst.build),
+    ]
+    for item in env_args:
+        cmd += ["--env", item]
+    if skip_build:
+        cmd.append("--skip-build")
+    if app_pids(inst):
+        quit_app(inst)
+    subprocess.run(cmd, check=True)
+
+
+def quit_app(inst, timeout=15):
+    # Match the exact worktree executable. Addressing a bundle ID with an
+    # AppleEvent can launch the app again if it exits before delivery.
+    for pid in app_pids(inst):
+        try:
+            os.kill(pid, 15)
+        except ProcessLookupError:
+            pass
+    deadline = time.monotonic() + timeout
+    while app_pids(inst):
+        if time.monotonic() >= deadline:
+            fail(f"{inst.name} did not stop")
+        time.sleep(0.25)
+
+
+def launch_app(inst):
+    # -g covers Launch Services; the packaged binary also disables Rune's own
+    # activation and starts windowless.
+    with (inst.app / "Contents/Info.plist").open("rb") as file:
+        info = plistlib.load(file)
+    if (info.get("CFBundleIdentifier") != inst.bundle_id
+            or info.get("LSUIElement") is not True
+            or info.get("AsyncInboxBackgroundLaunchVersion") != 1
+            or info.get("LSEnvironment", {}).get("ASYNC_INBOX_BACKGROUND_LAUNCH") != "hidden"):
+        fail(f"{inst.name} lacks background startup support; rebuild it")
+    subprocess.run(["/usr/bin/open", "-g", "-n", str(inst.app)], check=True)
+    for _ in range(80):
+        if app_pids(inst):
+            return app_pids(inst)
+        time.sleep(0.25)
+    fail(f"{inst.name} did not start")
+
+
+# --- remote private service -------------------------------------------------
+
+def ssh(host):
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.@-]*", host):
+        fail("Set ASYNC_INBOX_DEV_REMOTE_HOST to an SSH host alias")
+    return ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", host]
+
+
+def remote(script, check=True, *, host=None):
+    host = host or REMOTE_HOST
+    out = subprocess.run(ssh(host) + [script], capture_output=True, text=True, timeout=600)
+    if check and out.returncode:
+        fail(f"Remote dev instance: {out.stderr.strip() or out.stdout.strip()}")
+    return out
+
+
+def remote_up(inst):
+    """Copy this worktree's tracked files to the configured SSH host and start a private service there."""
+    home = remote("printf %s \"$HOME\"").stdout.strip()
+    root = f"{home}/{REMOTE_STATE}/{inst.task}"
+    checkout, vault, oc = f"{root}/checkout", f"{root}/vault", f"{root}/opencode"
+    files = subprocess.run(["git", "-C", str(REPO), "ls-files", "-z"], capture_output=True, check=True).stdout
+    tar = subprocess.Popen(
+        ["tar", "-C", str(REPO), "--null", "-T", "-", "-czf", "-"],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+    )
+    unpack = subprocess.Popen(
+        ssh(REMOTE_HOST) + [f"rm -rf {shlex.quote(checkout)} && mkdir -p {shlex.quote(checkout)} && tar -C {shlex.quote(checkout)} -xzf -"],
+        stdin=tar.stdout,
+    )
+    tar.stdin.write(files)
+    tar.stdin.close()
+    if unpack.wait() or tar.wait():
+        fail("copying the worktree to the remote host failed")
+    config = json.dumps(server_config(checkout, vault))
+    env = " ".join(
+        f"{k}={shlex.quote(v)}"
+        for k, v in {
+            "HOME": f"{oc}/home", "TMPDIR": f"{oc}/tmp",
+            "XDG_CONFIG_HOME": f"{oc}/config", "XDG_DATA_HOME": f"{oc}/data",
+            "XDG_CACHE_HOME": f"{oc}/cache", "XDG_STATE_HOME": f"{oc}/state",
+            "OPENCODE_DISABLE_UPDATE": "1", "OPENCODE_CONFIG_CONTENT": config,
+            "PATH": f"/opt/homebrew/bin:{home}/.asdf/installs/bun/{BUN_VERSION}/bin:/usr/bin:/bin",
+        }.items()
+    )
+    service = f"{oc}/state/opencode/service.json"
+    script = f"""set -e
+cd {shlex.quote(checkout)}
+{home}/.asdf/installs/bun/{BUN_VERSION}/bin/bun install --frozen-lockfile >/dev/null
+mkdir -p {oc}/home {oc}/tmp {oc}/config {oc}/data {oc}/cache {oc}/state {shlex.quote(vault)}/projects
+[ -d {shlex.quote(vault)}/.git ] || git -C {shlex.quote(vault)} init -q
+if [ -s {service} ] && kill -0 "$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["pid"])' {service})" 2>/dev/null; then exit 0; fi
+rm -f {service}
+cd {shlex.quote(vault)}
+nohup env -i {env} /opt/homebrew/bin/opencode serve --service --hostname 127.0.0.1 --port 0 > {root}/server.log 2>&1 < /dev/null &
+for i in $(seq 1 120); do [ -s {service} ] && exit 0; sleep 0.25; done
+echo "remote private service did not register" >&2; exit 1
+"""
+    remote(script)
+    info = json.loads(remote(f"cat {service}").stdout)
+    shared = remote("cat ~/.local/state/opencode/service.json 2>/dev/null || true").stdout
+    if shared.strip() and json.loads(shared).get("url") == info["url"]:
+        fail("remote private service resolved to the shared service URL")
+    return {"host": REMOTE_HOST, "root": root, "checkout": checkout, "vault": vault, "service_file": service, "url": info["url"], "pid": info["pid"]}
+
+
+def remote_down(record):
+    r = record.get("remote")
+    if not r:
+        return
+    root = r["root"]
+    if f"/{REMOTE_STATE}/" not in root:
+        fail(f"refusing to remove unexpected remote path {root}")
+    remote(
+        f"f={shlex.quote(r['service_file'])}; if [ -s \"$f\" ]; then pid=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))[\"pid\"])' \"$f\"); "
+        f"ps -o command= -p $pid | grep -q 'opencode' && kill $pid || true; fi; sleep 1; rm -rf {shlex.quote(root)}",
+        check=False, host=r.get("host"),
+    )
+
+
+# --- commands ------------------------------------------------------------------------------
+
+def cmd_up(args):
+    if args.remote:
+        ssh(REMOTE_HOST)
+    inst = Instance(args.task)
+    record = inst.load() or {}
+    if record and record.get("worktree") != str(REPO):
+        fail(f"{inst.task} belongs to {record.get('worktree')}; choose another instance name")
+    if args.remote and record.get("remote", {}).get("host", REMOTE_HOST) != REMOTE_HOST:
+        fail("The existing instance uses a different remote host; choose another instance name")
+    inst.root.mkdir(parents=True, exist_ok=True)
+    os.chmod(inst.root, 0o700)
+    vault = Path(args.agent_home).resolve() if args.agent_home else inst.vault
+    if not args.agent_home:
+        make_vault(vault)
+    info = start_server(inst, vault)
+    record.update(
+        task=inst.task, worktree=str(REPO), branch=subprocess.run(
+            ["git", "-C", str(REPO), "rev-parse", "--abbrev-ref", "HEAD"], capture_output=True, text=True
+        ).stdout.strip(),
+        bundle_id=inst.bundle_id, app=str(inst.app), vault=str(vault), cache=str(inst.cache),
+        service={"url": info["url"], "pid": info["pid"], "file": str(inst.service_file)},
+    )
+    sources = {}
+    if args.remote:
+        record["remote"] = remote_up(inst)
+        sources = {"remote": {
+            "label": f"Remote dev {inst.task}", "sshHost": REMOTE_HOST,
+            "directory": record["remote"]["vault"], "serviceFile": record["remote"]["service_file"],
+        }}
+    inst.sources.write_text(json.dumps(sources) + "\n")
+    inst.save(record)
+    build_app(inst, vault, args.no_build)
+    if args.seed:
+        # Include the sample messages in the first private queue snapshot.
+        cmd_seed(args)
+    record["app_pids"] = launch_app(inst)
+    inst.save(record)
+    print(json.dumps(record, indent=2))
+
+
+def cmd_status(args):
+    tasks = [args.task] if args.task else sorted(p.name for p in STATE.glob("*") if (p / "instance.json").exists())
+    rows = []
+    for task in tasks:
+        inst = Instance(task)
+        record = inst.load()
+        if not record:
+            rows.append({"task": task, "state": "absent"})
+            continue
+        rows.append({
+            "task": task, "branch": record.get("branch"), "worktree": record.get("worktree"),
+            "service": record["service"]["url"], "service_alive": alive(record["service"]["pid"]),
+            "app": record["app"], "app_pids": app_pids(inst),
+            "remote": record.get("remote", {}).get("url"),
+        })
+    print(json.dumps(rows, indent=2))
+
+
+def cmd_seed(args):
+    inst = Instance(args.task)
+    record = inst.load() or fail(f"no instance {args.task}; run up first")
+    env = dict(os.environ, ASYNC_INBOX_SERVICE_FILE=str(inst.service_file))
+    subprocess.run(
+        [str(find_bun()), str(REPO / "scripts/dev-instance-seed.ts"), record["vault"]],
+        env=env, check=True,
+    )
+
+
+def cmd_reload(args):
+    inst = Instance(args.task)
+    inst.load() or fail(f"no instance {args.task}")
+    before = plugin_state(inst)
+    out = subprocess.run([OPENCODE, "reload"], env=inst.server_env(), capture_output=True, text=True, timeout=120)
+    if out.returncode:
+        fail(f"reload failed: {out.stderr.strip()}")
+    plugin = wait_plugin(inst)
+    print(json.dumps({"reloaded": inst.task, "service": json.loads(inst.service_file.read_text())["url"],
+                      "plugin_before": bool(before), "plugin": plugin.get("state")}))
+
+
+def cmd_api(args):
+    inst = Instance(args.task)
+    inst.load() or fail(f"no instance {args.task}")
+    out = api(inst, *args.rest, check=False)
+    sys.stdout.write(out.stdout)
+    sys.stderr.write(out.stderr)
+    sys.exit(out.returncode)
+
+
+def cmd_snapshot(args):
+    inst = Instance(args.task)
+    files = sorted(inst.cache.glob("queue-v*.json"), key=lambda p: p.stat().st_mtime)
+    if not files:
+        fail(f"no saved queue yet in {inst.cache}; check the private service and allow the background sync to finish")
+    print(files[-1])
+
+
+def cmd_down(args):
+    inst = Instance(args.task)
+    record = inst.load()
+    quit_app(inst)
+    if inst.service_file.exists():
+        try:
+            pid = json.loads(inst.service_file.read_text())["pid"]
+            if alive(pid) and "opencode" in command_of(pid):
+                os.kill(pid, 15)
+                for _ in range(40):
+                    if not alive(pid):
+                        break
+                    time.sleep(0.25)
+        except (ValueError, KeyError):
+            pass
+    if record:
+        remote_down(record)
+    if inst.app.exists():
+        subprocess.run([LSREGISTER, "-u", str(inst.app)], capture_output=True)
+    for path in (inst.root, inst.cache, inst.build):
+        if path.exists():
+            shutil.rmtree(path)
+    print(json.dumps({"down": inst.task, "removed": [str(inst.root), str(inst.cache), str(inst.build)]}))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = parser.add_subparsers(dest="command", required=True)
+    up = sub.add_parser("up")
+    up.add_argument("task", type=task_name)
+    up.add_argument("--agent-home", help="vault for Projects (default: disposable vault in the instance)")
+    up.add_argument("--remote", action="store_true", help="also start a private service on ASYNC_INBOX_DEV_REMOTE_HOST")
+    up.add_argument("--no-build", action="store_true", help="reuse the last release build of this worktree")
+    up.add_argument("--seed", action="store_true", help="publish sample messages before the app opens")
+    st = sub.add_parser("status")
+    st.add_argument("task", type=task_name, nargs="?")
+    for name in ("seed", "reload", "snapshot", "down"):
+        sub.add_parser(name).add_argument("task", type=task_name)
+    ap = sub.add_parser("api")
+    ap.add_argument("task", type=task_name)
+    ap.add_argument("rest", nargs=argparse.REMAINDER)
+    args = parser.parse_args()
+    {"up": cmd_up, "status": cmd_status, "seed": cmd_seed, "reload": cmd_reload,
+     "api": cmd_api, "snapshot": cmd_snapshot, "down": cmd_down}[args.command](args)
+
+
+if __name__ == "__main__":
+    main()

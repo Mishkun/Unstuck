@@ -1,0 +1,22 @@
+Unstuck — third-party notices
+
+Original Agent Home code is licensed under the MIT License in LICENSE.
+The Unstuck app icon and menu bar templates are vector drawings of the
+symmetrical C2 tray selected for this project. They use the OpenCode palette.
+Third-party material retains its own terms.
+
+OpenCode goal fork (integrations/goal-fork/)
+  Derived from anomalyco/opencode v2.4.6
+  (9f37636147b5426080bb14cac524cca7ca71f116).
+  Copyright (c) 2025 opencode. The original MIT notice and license
+  are reproduced in integrations/goal-fork/LICENSE.
+
+Native app build dependencies
+  Rune and OpenCode (Rune): Copyright (c) 2026 Anomaly; MIT for
+  upstream-owned code. Their vendored code and assets have separate terms.
+  Ghostty VT: Copyright (c) 2024 Mitchell Hashimoto, Ghostty contributors;
+  MIT. The terminal build statically links Ghostty VT.
+
+See docs/licenses.md for pinned upstream notices, asset provenance and
+requirements for distributing a compiled app. This file is not the full
+third-party notice set for a binary distribution.

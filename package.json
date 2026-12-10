@@ -1,0 +1,17 @@
+{
+  "name": "opencode-async-inbox",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "exports": { ".": "./index.ts", "./rpc": "./src/plugin/rpc.ts" },
+  "scripts": { "test:base": "bun test tests/base/*.test.ts" },
+  "dependencies": {
+    "@opencode/client": "2.4.3",
+    "@opencode/plugin": "2.4.3",
+    "@opencode/schema": "2.4.3",
+    "beautiful-mermaid": "1.1.3",
+    "effect": "4.1.0",
+    "zod": "4.1.13"
+  },
+  "devDependencies": { "@types/bun": "1.3.8", "typescript": "5.9.3" }
+}

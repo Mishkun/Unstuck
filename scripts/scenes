@@ -1,0 +1,213 @@
+#!/usr/bin/env python3
+"""Render Async Inbox scenes through Rune's headless renderer."""
+
+import argparse
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+
+RUNE = Path(__file__).resolve().parents[1] / "integrations" / "rune"
+SIZES = ("1080x760", "1440x900")
+FIXTURES = {
+    "queue": ("fixture", "Inbox queue with the first request selected."),
+    "reader": ("fixture-timeline", "Open thread with posts, a reply, and a receipt."),
+    "projects": ("fixture-projects", "Projects tab with a task list."),
+    "composer": ("fixture", "Decision card with its reply editor focused."),
+    "sidekick-terminal-wide": ("fixture-sidekick-terminal-wide", "Terminal beside the full queue."),
+    "sidekick-terminal-rail": ("fixture-sidekick-terminal-rail", "Terminal with the queue folded to a rail."),
+    "sidekick-terminal-dark-in-light": ("fixture-sidekick-terminal-dark-in-light", "Dark terminal kept open in the light app."),
+    "sidekick-terminal-light-in-dark": ("fixture-sidekick-terminal-light-in-dark", "Light terminal kept open in the dark app."),
+    "sidekick-browser": ("fixture-sidekick-browser", "Browser tab with a sample review page."),
+    "sidekick-other-session-empty": ("fixture-sidekick-other-session-empty", "Another session's card with nothing open."),
+    "sidekick-expanded": ("fixture-sidekick-expanded", "Terminal expanded to fill the window."),
+    "sidekick-engine-installing": ("fixture-sidekick-engine-installing", "Browser engine download at 42%."),
+    "sidekick-engine-failed": ("fixture-sidekick-engine-failed", "Browser engine download interrupted, with Retry."),
+    "projects-sidekick-tasks": ("fixture-projects-sidekick", "Tasks with the open sidekick kept at the Sessions width."),
+    "projects-sidekick-remote": ("fixture-projects-sidekick", "A verified remote session without a local terminal."),
+    "projects-sidekick-unknown": ("fixture-projects-sidekick", "A linked session whose host could not be verified."),
+    "projects-captain-to": ("fixture-projects-workplace", "Tasks composer with the captain named once."),
+}
+MIXED_THEMES = {
+    "sidekick-terminal-dark-in-light": "light",
+    "sidekick-terminal-light-in-dark": "dark",
+}
+FIXTURE_INPUTS = {
+    "queue": [{"t": 0.05, "type": "key", "name": "h"}],
+    "composer": [{"t": 0.05, "focus_key": "reply-release"}],
+    "projects-sidekick-tasks": [
+        {"t": 0.03, "focus_key": 'project-session-["local","session","ses_Reviewer"]'},
+        {"t": 0.05, "type": "key", "name": "t"},
+    ],
+    "projects-sidekick-remote": [
+        {"t": 0.05, "focus_key": 'project-session-["ssh:example-host","session","ses_Remote"]'},
+    ],
+    "projects-sidekick-unknown": [
+        {"t": 0.05, "focus_key": 'project-session-["unknown","session","ses_Unknown"]'},
+    ],
+}
+SNAPSHOTS = {
+    "queue": "snapshot",
+    "reader": "snapshot-reader",
+    "composer": "snapshot-composer",
+}
+
+
+def point_size(value):
+    if not re.fullmatch(r"[1-9][0-9]*x[1-9][0-9]*", value):
+        raise argparse.ArgumentTypeError("expected WxH in whole, positive points")
+    return value
+
+
+def positive_scale(value):
+    try:
+        scale = float(value)
+    except ValueError:
+        scale = 0
+    if not math.isfinite(scale) or scale <= 0:
+        raise argparse.ArgumentTypeError("scale must be a positive finite number")
+    return str(scale)
+
+
+def build():
+    result = subprocess.run(
+        [
+            "rustup", "run", "1.99.1", "cargo", "build", "--locked",
+            "--bin", "opencode-inbox", "--message-format=json-render-diagnostics",
+        ],
+        cwd=RUNE, check=True, stdout=subprocess.PIPE, text=True,
+    )
+    for line in result.stdout.splitlines():
+        event = json.loads(line)
+        if (
+            event["reason"] == "compiler-artifact"
+            and event["target"]["name"] == "opencode-inbox"
+            and event.get("executable")
+        ):
+            return Path(event["executable"])
+    raise RuntimeError("cargo build did not report the opencode-inbox executable")
+
+
+def render(binary, directory, jobs, args, scripts, env):
+    directory.mkdir()
+    files = []
+    for name, scene, theme, size in jobs:
+        stem = f"{name}-{theme}-{size}"
+        png = directory / f"{stem}.png"
+        tree = directory / f"{stem}.json"
+        command = [
+            binary, "--scene", scene, "--theme", theme, "--size", size,
+            "--scale", args.scale, "--settle", "--at", "0.15",
+            "--snap", png, "--tree", tree,
+        ]
+        if name in scripts:
+            command.extend(["--script", scripts[name]])
+        subprocess.run(command, cwd=RUNE, env=env, check=True)
+        for path in (png, tree):
+            if not path.is_file():
+                raise RuntimeError(f"Rune did not produce {path.name}")
+            if args.snapshot:
+                path.chmod(0o600)
+            files.append(path)
+    return files
+
+
+def sha256(path):
+    return hashlib.sha256(path.read_bytes()).digest()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("scenes", nargs="*", help="scene names (default: all named scenes)")
+    parser.add_argument("--list", action="store_true", help="list named scenes and exit")
+    parser.add_argument("--theme", choices=("light", "dark", "both"), default="both")
+    parser.add_argument("--size", type=point_size, action="append", metavar="WxH",
+                        help="viewport in points; repeat for more sizes (default: 1080x760 and 1440x900)")
+    parser.add_argument("--scale", type=positive_scale, default="2",
+                        help="device pixels per point (default: 2)")
+    parser.add_argument("--out", type=Path, default=Path("scenes-out"), metavar="DIR",
+                        help="output directory (default: ./scenes-out)")
+    parser.add_argument("--snapshot", type=Path, metavar="FILE",
+                        help="render queue, reader, or composer from a saved dev-instance queue")
+    parser.add_argument("--check", action="store_true",
+                        help="render twice and compare PNG and JSON SHA-256 hashes")
+    args = parser.parse_args()
+    if args.list:
+        width = max(map(len, FIXTURES))
+        for name, (scene, description) in FIXTURES.items():
+            print(f"{name:<{width}}  {description} ({scene})")
+        print("Raw Rune fixture names (fixture or fixture-*) also work.")
+        return 0
+
+    named = SNAPSHOTS if args.snapshot else FIXTURES
+    names = list(dict.fromkeys(args.scenes or named))
+    for name in names:
+        if args.snapshot and name not in SNAPSHOTS:
+            parser.error("--snapshot supports queue, reader, and composer; "
+                         "the queue cache does not contain the Projects catalog or fixtures")
+        if name not in FIXTURES and not re.fullmatch(r"fixture(?:-[A-Za-z0-9_-]+)?", name):
+            parser.error(f"unknown scene {name!r}; use --list")
+    if args.snapshot and not args.scenes:
+        print("Snapshot mode: rendering queue, reader, and composer.", file=sys.stderr)
+
+    sizes = dict.fromkeys(args.size or SIZES)
+    themes = ("light", "dark") if args.theme == "both" else (args.theme,)
+    jobs = [
+        (name, SNAPSHOTS[name] if args.snapshot else FIXTURES.get(name, (name,))[0], theme, size)
+        for name in names for theme in themes for size in sizes
+        if name not in MIXED_THEMES or MIXED_THEMES[name] == theme
+    ]
+    if not jobs:
+        parser.error("no scenes match the requested theme")
+    out = args.out.absolute()
+    env = os.environ.copy()
+    env.pop("ASYNC_INBOX_PRESENT_TIMINGS", None)
+    if args.snapshot:
+        env["ASYNC_INBOX_SCENE_SNAPSHOT"] = str(args.snapshot.absolute())
+
+    binary = build()
+    out.mkdir(parents=True, exist_ok=True, mode=0o700 if args.snapshot else 0o777)
+    with tempfile.TemporaryDirectory(prefix=".render-", dir=out) as temporary:
+        work = Path(temporary)
+        scripts = {}
+        if not args.snapshot:
+            for name in names:
+                if name in FIXTURE_INPUTS:
+                    script = work / f"{name}.script.json"
+                    script.write_text(json.dumps(FIXTURE_INPUTS[name]), encoding="utf-8")
+                    scripts[name] = script
+
+        files = render(binary, work / "first", jobs, args, scripts, env)
+        different = []
+        if args.check:
+            second = render(binary, work / "second", jobs, args, scripts, env)
+            different = [
+                out / first.name for first, again in zip(files, second)
+                if sha256(first) != sha256(again)
+            ]
+        for path in files:
+            destination = out / path.name
+            path.replace(destination)
+            print(destination)
+
+        if different:
+            print("Differing files (first render retained):", file=sys.stderr)
+            for path in different:
+                print(f"  {path}", file=sys.stderr)
+            return 1
+        if args.check:
+            print(f"SHA-256 identical across both renders: {len(jobs)} PNGs, {len(jobs)} JSON trees.")
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (OSError, RuntimeError, subprocess.CalledProcessError) as error:
+        sys.exit(f"scenes: {error}")

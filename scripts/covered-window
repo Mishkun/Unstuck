@@ -1,0 +1,568 @@
+#!/usr/bin/env python3
+"""Exercise a covered native Inbox using the private Rune inspector.
+
+Acceptance and rehearsal run under a focus sampler. The driver never uses
+global input, window activation, or a production service or bundle.
+"""
+
+import argparse
+from contextlib import contextmanager, nullcontext
+import hashlib
+import importlib.machinery
+import importlib.util
+import json
+import math
+import mmap
+import os
+from pathlib import Path
+import plistlib
+import queue
+import re
+import signal
+import socket
+import stat
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from urllib.parse import urlparse
+import uuid
+
+SCRIPTS = Path(__file__).resolve().parent
+REPO = SCRIPTS.parent
+RUNE = REPO / "integrations/rune"
+COVERED = "ASYNC_INBOX_COVERED_TEST"
+BACKGROUND = "ASYNC_INBOX_BACKGROUND_LAUNCH"
+MAX_SAMPLE_GAP = 0.4
+SAFE_CLICKS = frozenset({
+    "first-fixture-row", "inbox-tab", "projects-tab", "open-session", "sidekick-expand", "sidekick-close",
+})
+
+
+class CheckFailed(RuntimeError):
+    pass
+
+
+class StaleRevision(CheckFailed):
+    pass
+
+
+def require(condition, reason):
+    if not condition:
+        raise CheckFailed(reason)
+
+
+def report(**values):
+    print(json.dumps(values), flush=True)
+
+
+def stop(process):
+    if process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=3)
+
+
+@contextmanager
+def child(command, *, stderr=subprocess.DEVNULL, **options):
+    with subprocess.Popen(command, start_new_session=True, stdin=subprocess.DEVNULL,
+                          stdout=subprocess.DEVNULL, stderr=stderr, **options) as process:
+        try:
+            yield process
+        finally:
+            stop(process)
+            # Reap any fixture helpers whose parent exited before its normal
+            # lifecycle callbacks. Only groups we created ourselves are signaled.
+            try:
+                os.killpg(process.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+
+
+class Focus:
+    def __init__(self, process, target):
+        self.target = target
+        self.incoming = queue.Queue()
+        self.samples = 0
+        self.pid = None
+        self.mode = None
+        self.latest = None
+        self.native_time = None
+
+        def read():
+            for line in process.stdout:
+                self.incoming.put((time.monotonic(), line.strip()))
+            self.incoming.put((time.monotonic(), "eof"))
+
+        threading.Thread(target=read, daemon=True).start()
+
+    def sample(self, timeout=MAX_SAMPLE_GAP):
+        try:
+            timestamp, line = self.incoming.get(timeout=timeout)
+        except queue.Empty:
+            raise CheckFailed("focus sampler stopped producing samples") from None
+        if line.startswith("fail "):
+            raise CheckFailed(line[5:])
+        fields = line.split()
+        require(len(fields) == 4 and fields[0] == "sample" and fields[1].isdigit()
+                and fields[2] in ("baseline", "covered", "windowless") and fields[3].isdigit(),
+                "invalid or incomplete focus sample")
+        pid = int(fields[1])
+        native_time = int(fields[3])
+        require(self.pid in (None, pid), "frontmost PID changed")
+        require(self.native_time is None or 0 < native_time - self.native_time < MAX_SAMPLE_GAP * 1e9,
+                "focus sampling gap exceeded 400 ms")
+        self.native_time = native_time
+        self.pid, self.mode, self.latest = pid, fields[2], timestamp
+        self.samples += 1
+
+    def check(self):
+        while not self.incoming.empty():
+            self.sample()
+        require(self.latest is not None and time.monotonic() - self.latest < MAX_SAMPLE_GAP,
+                "focus sampler is stale")
+
+    def interval(self, seconds, *, tracked=None):
+        deadline = time.monotonic() + seconds
+        first = self.samples
+        while self.latest is None or self.latest < deadline:
+            self.sample(timeout=5 if self.latest is None else MAX_SAMPLE_GAP)
+        self.check()
+        if tracked is not None:
+            require(self.mode == tracked, "fixture window sampling did not start")
+        return self.samples - first
+
+    def track(self, pid, mode):
+        pending = self.target.with_suffix(".tmp")
+        pending.write_text(f"{pid} {mode}")
+        pending.replace(self.target)
+
+
+@contextmanager
+def sampler(root):
+    probe = root / "focus"
+    subprocess.run(["/usr/bin/swiftc", "-swift-version", "5", SCRIPTS / "focus-sampler.swift", "-o", probe],
+                   check=True, timeout=90)
+    target = root / "target-pid"
+    with subprocess.Popen([probe, target], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                          stdin=subprocess.DEVNULL, text=True, start_new_session=True) as process:
+        try:
+            yield Focus(process, target)
+        finally:
+            stop(process)
+
+
+class Inspector:
+    def __init__(self, path, focus):
+        self.path = path
+        self.focus = focus
+        self.sequence = 0
+
+    def request(self, method, params=None, timeout=3):
+        self.focus.check()
+        self.sequence += 1
+        message = {"jsonrpc": "2.0", "id": self.sequence, "method": method, "params": params or {}}
+        with socket.socket(socket.AF_UNIX) as connection:
+            connection.settimeout(timeout)
+            connection.connect(str(self.path))
+            connection.sendall(json.dumps(message).encode() + b"\n")
+            with connection.makefile("rb") as stream:
+                line = stream.readline(8 * 1024 * 1024)
+        self.focus.check()
+        require(line.endswith(b"\n"), f"Rune {method}: missing or oversized response")
+        reply = json.loads(line)
+        if (reply.get("id") == self.sequence and method == "action"
+                and reply.get("error", {}).get("code") == -32007):
+            raise StaleRevision("Rune rejected the click before dispatch: tree revision changed")
+        require(reply.get("jsonrpc") == "2.0" and reply.get("id") == self.sequence
+                and isinstance(reply.get("result"), dict) and "error" not in reply,
+                f"Rune {method}: request failed")
+        return reply["result"]
+
+    def key(self, name):
+        require(name in ("F1", "Escape"), "unsupported fixture shortcut")
+        result = self.request("input", {
+            "events": [{"t": 0, "type": "key", "name": name}],
+            "awaitFrame": False,
+        })
+        require(result.get("dispatched") == 1, "Rune did not dispatch the fixture shortcut")
+
+    def click(self, key):
+        require(key in SAFE_CLICKS, "unsupported fixture click")
+        for attempt in range(3):
+            tree = self.request("tree")
+            if key == "first-fixture-row":
+                target = next(("row-" + el["key"].removeprefix("row-body-")
+                            for el in tree["tree"]["elements"]
+                            if (el.get("key") or "").startswith("row-body-")), None)
+                require(target is not None, "no disposable fixture row to select")
+            else:
+                target = key
+            revision = tree["revision"]
+            try:
+                result = self.request("action", {
+                    "action": "click", "revision": revision, "key": target, "awaitFrame": False,
+                })
+            except StaleRevision:
+                if attempt == 2:
+                    raise
+                continue
+            require(result.get("dispatched") is True, "Rune did not dispatch the fixture click")
+            return
+
+
+def wait_for(predicate, reason, *, focus=None, process=None, timeout=12):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if focus:
+            focus.check()
+        if process:
+            require(process.poll() is None, "private fixture process exited")
+        result = predicate()
+        if result:
+            return result
+        time.sleep(0.05)
+    raise CheckFailed(reason)
+
+
+def tree_keys(result):
+    elements = result["tree"]["elements"]
+    return {item["key"] for item in elements if isinstance(item.get("key"), str)}
+
+
+def tree_flags(result):
+    keys = tree_keys(result)
+    return (
+        "keys" in keys,
+        "queue-scroll" in keys and any(key.startswith("row-body-") for key in keys),
+    )
+
+
+def load_steps(path):
+    if path is None:
+        return []
+    with path.open("rb") as file:
+        raw = file.read(32769)
+    require(len(raw) <= 32768, "steps file exceeds 32 KiB")
+    steps = json.loads(raw)
+    require(isinstance(steps, list) and 1 <= len(steps) <= 20, "expected 1–20 navigation steps")
+    for step in steps:
+        require(isinstance(step, dict) and set(step) <= {"click", "present", "absent"}
+                and isinstance(step.get("click"), str) and step["click"] in SAFE_CLICKS,
+                "unsupported navigation step")
+        for field in ("present", "absent"):
+            keys = step.get(field, [])
+            require(isinstance(keys, list) and len(keys) <= 12
+                    and all(isinstance(key, str) and re.fullmatch(r"[a-z0-9-]{1,100}", key)
+                            for key in keys), "invalid navigation assertion")
+    return steps
+
+
+def capture(inspect, png):
+    # Covered frames may not get a display-present timestamp. Verify an
+    # actual offscreen GPU readback, not Cocoa visibility or that metric.
+    png.unlink(missing_ok=True)
+    result = inspect.request("snap", {"path": str(png)}, timeout=10)
+    require(result.get("bytes", 0) > 24 and png.is_file()
+            and png.stat().st_size == result["bytes"], "Rune did not write the captured frame")
+    with png.open("rb") as image:
+        header = image.read(24)
+    require(header[:8] == b"\x89PNG\r\n\x1a\n" and header[12:16] == b"IHDR"
+            and int.from_bytes(header[16:20], "big") == result.get("width", -1)
+            and int.from_bytes(header[20:24], "big") == result.get("height", -1),
+            "Rune readback was not a PNG with the expected dimensions")
+    return hashlib.sha256(png.read_bytes()).digest()
+
+
+def exercise(inspect, png, owner_seconds, steps=()):
+    hello = inspect.request("hello")
+    require(hello.get("protocol") == "rune-inspect" and hello.get("version") == 2,
+            "unexpected Rune inspector protocol")
+    wait_for(lambda: any(w.get("shown") for w in inspect.request("windows")["windows"]),
+             "Rune never reported a mapped fixture window")
+
+    def draw(expect_help):
+        digest = capture(inspect, png)
+        require(tree_flags(inspect.request("tree")) == (expect_help, True),
+                "fixture queue or keyboard-shortcuts state did not match")
+        return digest
+
+    # Give the fixture bridge time to load rows; snap makes paint happen even
+    # when the compositor never schedules a display presentation for the app.
+    wait_for(lambda: tree_flags(inspect.request("tree")) == (False, True),
+             "fixture queue did not load into the live window")
+    closed = draw(False)
+    inspect.key("F1")
+    opened = draw(True)
+    require(closed != opened, "covered frame did not change when the shortcuts pane opened")
+    inspect.key("Escape")
+    draw(False)
+
+    if owner_seconds:
+        report(phase="owner-input", seconds=owner_seconds,
+               instruction="Type ? in your already-focused scratch editor; leave focus there.")
+        deadline = time.monotonic() + owner_seconds
+        while time.monotonic() < deadline:
+            require(tree_flags(inspect.request("tree")) == (False, True),
+                    "fixture shortcut state changed during the owner-input interval")
+            time.sleep(0.08)
+        draw(False)
+        report(owner_input="fixture unchanged; owner must confirm ? reached their editor")
+    else:
+        report(owner_input="not attempted")
+    for number, step in enumerate(steps, start=1):
+        inspect.click(step["click"])
+        capture(inspect, png)
+        present = set(step.get("present", []))
+        absent = set(step.get("absent", []))
+
+        def matches():
+            keys = tree_keys(inspect.request("tree"))
+            return present <= keys and not absent & keys
+
+        wait_for(matches, f"navigation assertions failed at step {number}")
+    counts = dict(covered_frames=3 + int(bool(owner_seconds)) + len(steps), socket_shortcuts=2)
+    if steps:
+        counts["navigation_steps"] = len(steps)
+    report(**counts)
+    return counts
+
+
+def target_binary(covered=True):
+    binary = RUNE / "target/release/opencode-inbox"
+    require(binary.is_file() and os.access(binary, os.X_OK), "build the release binary first")
+    with binary.open("rb") as file, mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as data:
+        markers = (BACKGROUND, COVERED) if covered else (BACKGROUND,)
+        require(all(data.find(marker.encode()) >= 0 for marker in markers),
+                "release binary lacks covered/windowless startup support; rebuild before acceptance")
+    return binary
+
+
+def load_dev():
+    loader = importlib.machinery.SourceFileLoader("inbox_dev", str(SCRIPTS / "dev-instance"))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(module)
+    return module
+
+
+def checked(command, reason, **options):
+    result = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL, check=False, **options)
+    require(result.returncode == 0, reason)
+
+
+@contextmanager
+def fixture(root, covered):
+    binary = target_binary(covered)
+    dev = load_dev()
+    bun = dev.find_bun()
+    task = f"covered-{uuid.uuid4().hex[:12]}"
+    instance = dev.Instance(task)
+    identity = instance.bundle_id
+    home = root / "home"
+    vault = root / "vault"
+    (vault / "projects/dev-sample").mkdir(parents=True)
+    (vault / "projects/dev-sample/README.md").write_text("# Disposable coverage fixture\n")
+    # Match the sidekick's stricter dev registration lookup, but under a
+    # disposable HOME, never the owner's .local/state/async-inbox-dev.
+    server_root = home / ".local/state/async-inbox-dev" / task / "opencode"
+    env = instance.server_env(server_root)
+    for key in ("HOME", "TMPDIR", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"):
+        Path(env[key]).mkdir(parents=True, exist_ok=True)
+    checked(["/usr/bin/git", "init", "-q", vault], "fixture vault setup failed", env=env, timeout=5)
+    env["OPENCODE_CONFIG_CONTENT"] = json.dumps(dev.server_config(REPO, vault))
+    service_file = Path(env["XDG_STATE_HOME"]) / "opencode/service.json"
+    sources = root / "sources.json"
+    sources.write_text("{}\n")
+    name = "Inbox covered fixture"
+    app = root / f"{name}.app"
+    package = [
+        sys.executable, RUNE / "package.py", "--skip-build", "--agent-home", vault,
+        "--bun", bun, "--bundle-id", identity, "--name", name,
+        "--output", root,
+    ]
+    clean_env = {**env, "CARGO_TARGET_DIR": str(binary.parent.parent)}
+    checked(package, "private fixture packaging failed", env=clean_env, timeout=60)
+    with (app / "Contents/Info.plist").open("rb") as file:
+        info = plistlib.load(file)
+    require(info.get("CFBundleIdentifier") == identity and info.get("LSUIElement") is True
+            and info.get("CFBundleExecutable") == "opencode-inbox",
+            "packaged fixture identity or launch policy did not match")
+    launcher = app / "Contents/MacOS/opencode-inbox"
+    with child([dev.OPENCODE, "serve", "--service", "--hostname", "127.0.0.1", "--port", "0"],
+               cwd=vault, env=env) as server:
+        def registered():
+            try:
+                info = json.loads(service_file.read_text())
+                endpoint = urlparse(info["url"])
+                return info["pid"] == server.pid and endpoint.scheme == "http" \
+                    and endpoint.hostname == "127.0.0.1" and endpoint.port
+            except (OSError, ValueError, KeyError):
+                return False
+
+        wait_for(registered, "private loopback service did not register", process=server, timeout=25)
+        launch_env = {
+            **env, **info["LSEnvironment"], "ASYNC_INBOX_SERVICE_FILE": str(service_file),
+            "ASYNC_INBOX_SOURCES_FILE": str(sources), "RUNE_OPEN_INACTIVE": "1",
+            "HOME": str(home),
+        }
+        checked([bun, SCRIPTS / "dev-instance-seed.ts", vault], "private fixture seed failed",
+                env=launch_env, cwd=vault, timeout=45)
+        yield launcher, launch_env, vault
+
+
+def font_warmup_result(path, pid):
+    records = [line for line in path.read_text(errors="replace").splitlines()
+               if line.startswith("inbox-font-warmup ")]
+    require(len(records) == 1, "expected one native font warmup record")
+    record = json.loads(records[0].removeprefix("inbox-font-warmup "))
+    require(record["pid"] == pid, "font warmup record did not come from the covered app")
+    require(record["family"] in ("Iosevka Term", "Iosevka", "Menlo"),
+            "font warmup did not resolve an Inbox fallback family")
+    require(record["size_pt"] == 16, "font warmup did not apply the private Inbox config")
+    elapsed, ascii_pt, cell, cyrillic, cjk, emoji = (
+        record[key] for key in ("setup_ms", "ascii_pt", "cell_2x_pt", "cyrillic_pt", "cjk_pt", "emoji_pt")
+    )
+    require(all(math.isfinite(value) and value > 0 for value in (elapsed, ascii_pt, cell, cyrillic, cjk, emoji)),
+            "font warmup measurements must be positive and finite")
+    require(abs(cell - math.floor(ascii_pt * 2 + 0.5) / 2) < 0.001,
+            "terminal cell pitch did not match the pixel-rounded ASCII advance")
+    require(abs(cyrillic - ascii_pt) < 0.25 and ascii_pt < min(cjk, emoji),
+            "terminal font did not measure Cyrillic and the wide fallbacks")
+    return record
+
+
+def run_window(root, owner_seconds, *, covered, steps=(), result_path=None, font_warmup=False):
+    # The short Unix socket path fits sockaddr_un even with a long Darwin TMPDIR.
+    with tempfile.TemporaryDirectory(prefix="inbox-rune-", dir="/tmp") as sockets:
+        path = Path(sockets) / "inspect.sock"
+        mode = "covered" if covered else "windowless"
+        with fixture(root, covered) as (launcher, env, vault), sampler(root) as focus:
+            log_path = root / "font-warmup.log"
+            if font_warmup:
+                # package.py already strictly verifies the signed bundle.
+                env["ASYNC_INBOX_FONT_WARMUP_PROBE"] = "1"
+                config = Path(env["XDG_CONFIG_HOME"]) / "opencode/async-inbox-terminal.json"
+                config.parent.mkdir(parents=True, exist_ok=True)
+                config.write_text(json.dumps({"family": "Inbox Missing Font Fixture 5792", "size": 16}))
+                with launcher.open("rb") as binary:
+                    signed_sha256 = hashlib.file_digest(binary, "sha256").hexdigest()
+            before = focus.interval(0.25)
+            checks = {}
+            if covered:
+                env[COVERED] = "1"
+            stderr = log_path.open("wb") if font_warmup else nullcontext(subprocess.DEVNULL)
+            with stderr as log, child(
+                [launcher, "--inspect-socket", path], cwd=vault, env=env, stderr=log,
+            ) as app:
+                focus.track(app.pid, mode)
+                during_start = focus.interval(0.25, tracked=mode)
+                wait_for(path.is_socket, "fixture did not create its Rune inspector socket",
+                         focus=focus, process=app)
+                metadata = path.stat()
+                require(metadata.st_uid == os.getuid() and stat.S_IMODE(metadata.st_mode) == 0o600,
+                        "Rune inspector socket is not owner-only")
+                inspect = Inspector(path, focus)
+                if covered:
+                    checks = exercise(inspect, root / "frame.png", owner_seconds, steps)
+                    if font_warmup:
+                        checks["font_warmup"] = font_warmup_result(log_path, app.pid)
+                        checks["signed_executable_sha256"] = signed_sha256
+                else:
+                    windows = inspect.request("windows")["windows"]
+                    require(isinstance(windows, list) and all(w["shown"] is False for w in windows),
+                            "windowless fixture reported a shown Rune window")
+                    focus.interval(0.5, tracked=mode)
+                require(app.poll() is None, "fixture quit during checks")
+                focus.check()
+                during = focus.samples - before
+            after = focus.interval(0.5, tracked=mode)
+            summary = dict(result="pass", mode=mode, frontmost_pid=focus.pid, ax_focused_window="unchanged",
+                           samples_before=before, samples_at_launch=during_start,
+                           samples_during=during, samples_after=after, **checks)
+            if result_path:
+                fd = os.open(result_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+                with os.fdopen(fd, "w") as file:
+                    json.dump(summary, file)
+                    file.write("\n")
+            report(**summary)
+
+
+def run_rehearsal(root, state):
+    command = [sys.executable, REPO / "tests/release/test_release.py"]
+    if state != "mock":
+        command = [sys.executable, REPO / "tests/release/rehearse_release.py", state]
+    with sampler(root) as focus:
+        before = focus.interval(0.25)
+        with child(command, cwd=REPO) as release:
+            deadline = time.monotonic() + 180
+            try:
+                while release.poll() is None:
+                    focus.interval(0.1)
+                    require(time.monotonic() < deadline, "release rehearsal timed out")
+                require(release.returncode == 0, "release rehearsal failed")
+            except (CheckFailed, KeyboardInterrupt):
+                if release.poll() is None:
+                    # Let the fixture's finally block shut down a Launch
+                    # Services child before escalating process cleanup.
+                    release.send_signal(signal.SIGINT)
+                    release.wait(timeout=30)
+                raise
+        during = focus.samples - before
+        after = focus.interval(0.5)
+        report(result="pass", rehearsal=state, scope="disposable fixture only",
+               frontmost_pid=focus.pid, ax_focused_window="unchanged",
+               samples_before=before, samples_during=during, samples_after=after)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="mode", required=True)
+    acceptance = commands.add_parser("acceptance", help="launch, drive, and stop a fresh covered dev bundle")
+    acceptance.add_argument("--owner-probe-seconds", type=int, default=0,
+                            help="time for the owner to type ? in their existing scratch editor (0–60)")
+    acceptance.add_argument("--steps", type=Path, help="JSON array of allowed click/present/absent navigation steps")
+    acceptance.add_argument("--font-warmup", action="store_true", help="verify the font warmup in the signed app's native setup")
+    acceptance.add_argument("--result", type=Path, help="new file for the redacted success summary")
+    commands.add_parser("launch", help="check the normal private windowless startup and shutdown")
+    rehearsal = commands.add_parser("rehearsal", help="sample focus around a disposable release rehearsal")
+    rehearsal.add_argument("--state", choices=("mock", "visible", "hidden", "stopped"), default="mock",
+                           help="run mocks (default) or a real disposable AppKit fixture")
+    observe = commands.add_parser("observe", help="check the focus sampler without launching a fixture")
+    observe.add_argument("--seconds", type=int, default=2)
+    args = parser.parse_args()
+    require(sys.platform == "darwin", "requires macOS")
+    with tempfile.TemporaryDirectory(prefix="inbox-covered-") as dirname:
+        root = Path(dirname).resolve()
+        if args.mode == "acceptance":
+            require(0 <= args.owner_probe_seconds <= 60, "owner probe interval must be 0–60 seconds")
+            steps = load_steps(args.steps)
+            require(args.result is None or (not args.result.exists() and args.result.parent.is_dir()),
+                    "result must name a new file in an existing directory")
+            run_window(root, args.owner_probe_seconds, covered=True, steps=steps,
+                       result_path=args.result, font_warmup=args.font_warmup)
+        elif args.mode == "launch":
+            run_window(root, 0, covered=False)
+        elif args.mode == "rehearsal":
+            run_rehearsal(root, args.state)
+        else:
+            require(1 <= args.seconds <= 60, "sample interval must be 1–60 seconds")
+            with sampler(root) as focus:
+                count = focus.interval(args.seconds)
+                report(result="pass", frontmost_pid=focus.pid,
+                       ax_focused_window="unchanged", samples=count)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except CheckFailed as error:
+        sys.exit(f"covered-window: {error}")
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError, KeyboardInterrupt) as error:
+        # The inspector can include unrelated title, element text, or paths in
+        # errors. Output only controlled messages and exception type names.
+        sys.exit(f"covered-window: {type(error).__name__}; check incomplete")

@@ -1,0 +1,10 @@
+{"events":[
+  {"t":0.8,"type":"tap","key":"snooze"},
+  {"t":1.9,"type":"tap","key":"snooze-1"},
+  {"t":2.7,"type":"tap","key":"hidden-toggle"},
+  {"t":3.4,"type":"tap","key":"row-release"},
+  {"t":4.3,"type":"tap","key":"restore"},
+  {"t":5.0,"type":"tap","key":"hidden-toggle"},
+  {"t":5.8,"type":"tap","key":"row-verify"},
+  {"t":7.2,"type":"mark","name":"end"}
+]}

@@ -1,0 +1,49 @@
+[package]
+name = "opencode-inbox"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "ec8729ef2605a4ad771a85b986cc357e63b79d62", features = ["markdown"] }
+rune = { git = "https://github.com/anomalyco/rune", rev = "ec8729ef2605a4ad771a85b986cc357e63b79d62", features = ["tooling"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", features = ["clock","serde"] }
+tempfile = "3"
+blake3 = "1"
+sha2 = "0.10"
+base64 = "0.22"
+pulldown-cmark = { version = "0.13", default-features = false }
+unicode-segmentation = "1"
+
+# Browser and terminal share opencode-rune's exact Rune revision. See RUNTIME.md.
+browser-pane = { git = "https://github.com/anomalyco/opencode-rune", rev = "440003f2e584c0ec102660383bc36085def5411e", features = ["engine"] }
+opencode-kit = { git = "https://github.com/anomalyco/opencode-rune", rev = "440003f2e584c0ec102660383bc36085def5411e" }
+opencode-feature-terminal-surface = { git = "https://github.com/anomalyco/opencode-rune", rev = "440003f2e584c0ec102660383bc36085def5411e" }
+opencode-kernel = { git = "https://github.com/anomalyco/opencode-rune", rev = "440003f2e584c0ec102660383bc36085def5411e" }
+opencode-ui = { git = "https://github.com/anomalyco/opencode-rune", rev = "440003f2e584c0ec102660383bc36085def5411e" }
+# The surface reads knob defaults unless the panel feature enables overrides.
+rune-knobs = { git = "https://github.com/anomalyco/rune", rev = "ec8729ef2605a4ad771a85b986cc357e63b79d62", features = ["panel"] }
+# The pinned net-trust uses Rustls's Ring provider without enabling it.
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+rustix = { version = "1", features = ["fs", "process"] }
+
+[patch.crates-io]
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "ec8729ef2605a4ad771a85b986cc357e63b79d62" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "ec8729ef2605a4ad771a85b986cc357e63b79d62" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "ec8729ef2605a4ad771a85b986cc357e63b79d62" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "ec8729ef2605a4ad771a85b986cc357e63b79d62" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "ec8729ef2605a4ad771a85b986cc357e63b79d62" }
+accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "ec8729ef2605a4ad771a85b986cc357e63b79d62" }
+accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "ec8729ef2605a4ad771a85b986cc357e63b79d62" }
+accesskit_unix = { git = "https://github.com/anomalyco/rune", rev = "ec8729ef2605a4ad771a85b986cc357e63b79d62" }
+accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "ec8729ef2605a4ad771a85b986cc357e63b79d62" }
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
