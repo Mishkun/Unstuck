@@ -6,6 +6,7 @@ export type ReplyRef = { threadID: string; replyID: string }
 export type Turn = {
   id: string; sessionID: string; since: number; finalText: string
   replies: ReplyRef[]; reminderFor?: string; reminderInputID?: string; nativeQuestion: boolean; stopped: boolean
+  repeatsNativeQuestion?: boolean
 }
 
 /** Successful terminal assistant message in the current execution only. Never
@@ -45,10 +46,22 @@ export function completedTurn(session: typeof Session.Info.Encoded, messages: re
   if (!replies.length && !reminderFor && !inputs.some(m => m.type === "user")) return
   const human = inputs.find(m => m.type === "user")
   const stopped = !!human && /^(?:please\s+)?(?:stop\b|cancel\b|abort\b|do not continue\b|don't continue\b|стоп(?=\s|[.!?,]|$)|остановись|прекрати|не продолжай)/iu.test(human.text.trim())
-  const nativeQuestion = messages.slice(start + 1, end).some(m => m.type === "assistant" &&
-    m.content.some(c => c.type === "tool" && c.name === "question" && c.state.status === "completed"))
+  let nativeQuestion = false
+  let repeatsNativeQuestion = false
+  for (const message of messages.slice(start + 1, end)) {
+    if (message.type !== "assistant") continue
+    for (const part of message.content) {
+      if (part.type !== "tool" || part.name !== "question" || part.state.status !== "completed") continue
+      nativeQuestion = true
+      const { questions } = part.state.input
+      if (Array.isArray(questions) && questions.some(question =>
+        typeof question?.question === "string" && question.question.trim() === finalText)) {
+        repeatsNativeQuestion = true
+      }
+    }
+  }
   return { id: last.id, sessionID: session.id, since: inputs.at(-1)!.time.created, finalText,
-    replies, reminderFor, reminderInputID, nativeQuestion, stopped }
+    replies, reminderFor, reminderInputID, nativeQuestion, repeatsNativeQuestion, stopped }
 }
 
 /** Withhold suspect payloads instead of forwarding their surrounding context.

@@ -5,12 +5,16 @@ import { join, resolve } from "node:path"
 import { OpenCode } from "@opencode/client"
 import { InboxRpc } from "../src/plugin/rpc"
 import { GuardRpc } from "../src/idle/rpc"
+import { nativeForms } from "../src/forms/native"
 
 const start = Date.now()
 const root = await mkdtemp(resolve(import.meta.dir, "../.idle-fixture-"))
 const disabled = process.env.IDLE_DISABLED === "1"
+const allFinals = process.env.IDLE_ALL_FINALS === "1"
 const go = "minimax-m3.1-flash"
 const local = "test-agent"
+const final = "Sample fixture completed."
+const questionText = "Which test target?"
 let classified = 0
 const fake = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
   const body = await request.json()
@@ -33,8 +37,29 @@ const fake = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
     }
     text = transcript.includes("PAUSE_CASE") ? "Still waiting." :
       transcript.includes("NEEDS_INFO") ? "Posted a clarification in the thread." :
-      transcript.includes("Human answer") || transcript.includes("NORMAL_RESULT") ? "Sample fixture completed." :
+      transcript.includes("Human answer") || transcript.includes("NORMAL_RESULT") ? final :
       "## Decision needed\n\n**Which fixture target** do you choose? Options: `alpha` or `beta`."
+    const manual = transcript.match(/MANUAL_(SAME|DIFFERENT)_(FYI|QUESTION)/)
+    if (manual && !body.messages.some((m: {role:string}) => m.role === "tool")) {
+      const threadID = transcript.match(/inbox message (im_[0-9a-f]+)/)?.[1]
+      const kind = manual[2] === "FYI" ? "fyi" : "question"
+      const brief = manual[1] === "SAME" ? final : "Earlier progress on the fixture."
+      tool = { name: "inbox_publish", arguments: JSON.stringify({ requestID: "manual-fixture-post",
+        threadID, priority: kind === "fyi" ? "info" : "async", body: final, card: { kind, brief } }) }
+    }
+    if (transcript.includes("NATIVE_QUESTION")) {
+      const answer = body.messages.find((m: { role: string }) => m.role === "tool")
+      if (!answer) {
+        tool = { name: "question", arguments: JSON.stringify({ questions: [{
+          header: "Target", question: questionText, options: [
+            { label: "Alpha", description: "First target" }, { label: "Beta", description: "Second target" },
+          ],
+        }] }) }
+      } else {
+        assert(JSON.stringify(answer.content).includes("Alpha"), "Native form answer must reach the model")
+        text = transcript.includes("NATIVE_QUESTION_REPEAT") ? questionText : final
+      }
+    }
   }
   const base = { id: "local", model: body.model, created: 1 }
   if (!body.stream) return Response.json({ ...base, object: "chat.completion",
@@ -70,7 +95,8 @@ try {
   await writeFile(join(env.XDG_CONFIG_HOME, "opencode/opencode.json"), JSON.stringify({
     plugins: [{
       package: resolve(import.meta.dir, ".."),
-      options: { projectRoot: root, idleHandoffTrustedDirectories: [root], ...(disabled ? { idleHandoff: false } : {}) },
+      options: { projectRoot: root, idleHandoffTrustedDirectories: [root],
+        ...(disabled ? { idleHandoff: false } : {}), ...(allFinals ? { idleHandoffAllFinals: true } : {}) },
     }],
     model: `local/${local}`, small_model: `local/${local}`, autoupdate: false, share: "disabled",
     enabled_providers: ["local", "opencode-go"], provider: { local: provider(local), "opencode-go": provider(go) },
@@ -105,7 +131,7 @@ try {
     catch { /* private service teardown */ }
   })()
   await until("event stream", async () => observed.length ? true : undefined)
-  await client.session.prompt({ sessionID: first.id, text: "Sample decision", delivery: "queue" })
+  if (!allFinals || disabled) await client.session.prompt({ sessionID: first.id, text: "Sample decision", delivery: "queue" })
   if (disabled) {
     await client.experimental.session.wait({ sessionID: first.id }, { signal: AbortSignal.timeout(20000) })
     // Let the idle/succeeded subscriptions run if a disabled implementation
@@ -116,6 +142,101 @@ try {
     assert.equal((await client.session.context({ sessionID: first.id })).filter(m => m.type === "synthetic").length, 0)
     assert.equal((await inbox.list({}, requests)).items.length, 0)
     console.log(`PASS disabled: real owner ask, zero classifier calls/wakes/publications (${(Date.now()-start)/1000}s)`)
+  } else if (allFinals) {
+    const finished = (sessionID: string, label: string, exceptTurnID?: string) =>
+      until(label, async () => (await guard.status({ sessionID }, requests)).items
+        .find(item => item.turnID !== exceptTurnID && ["published", "resolved", "skipped"].includes(item.state)))
+    const posts = async (sessionID: string) => (await inbox.list({ disposition: "all", limit: 100 }, requests)).items
+      .filter(row => row.sessionID === sessionID)
+    function expectFYI(row: Awaited<ReturnType<typeof posts>>[number]) {
+      assert.equal(row.priority, "info")
+      assert.equal(row.body, final)
+      assert.deepEqual(row.card, { kind: "fyi", brief: final, origin: "capture" })
+    }
+    async function checkFinal(label: string, threaded: boolean, manual?: { same: boolean; kind: "fyi" | "question" }) {
+      const session = await create(label)
+      const text = manual ? `NORMAL_RESULT MANUAL_${manual.same ? "SAME" : "DIFFERENT"}_${manual.kind.toUpperCase()}` : "NORMAL_RESULT"
+      const anchor = threaded ? await inbox.publish({ sessionID: session.id, requestID: "anchor",
+        priority: "async", body: "Which test run?" }, requests) : undefined
+      if (anchor) {
+        const reply = await inbox.reply({ messageID: anchor.messageID, requestID: "fixture-reply", kind: "answer", text }, requests)
+        assert.equal(reply.status, "admitted")
+      } else {
+        await client.session.prompt({ sessionID: session.id, text, delivery: "queue" })
+      }
+      await finished(session.id, label)
+      const rows = (await posts(session.id)).filter(row => row.messageID !== anchor?.messageID)
+      const captures = rows.filter(row => (row.card?.kind === "fyi" || row.card?.kind === "question") && row.card.origin === "capture")
+      assert.equal(captures.length, manual?.same ? 0 : 1, `${label}: captured finals`)
+      const captured = captures[0]
+      if (captured) {
+        expectFYI(captured)
+        assert.equal(captured.threadID, anchor?.threadID ?? captured.messageID)
+      }
+      const manualRow = rows.find(row => (row.card?.kind === "fyi" || row.card?.kind === "question") && !row.card.origin)
+      assert.equal(manualRow?.card?.kind, manual?.kind)
+      if (manualRow) assert.equal(manualRow.threadID, anchor?.threadID ?? manualRow.messageID)
+      assert.equal(rows.length, captures.length + Number(!!manual))
+    }
+    async function checkRepeat() {
+      const session = await create("Independent requests with the same final")
+      await client.session.prompt({ sessionID: session.id, text: "NORMAL_RESULT first run", delivery: "queue" })
+      const initial = await finished(session.id, "first standalone final")
+      assert.equal(initial.state, "published")
+      await client.session.prompt({ sessionID: session.id, text: "NORMAL_RESULT second run", delivery: "queue" })
+      const next = await finished(session.id, "second standalone final with the same text", initial.turnID)
+      const rows = await posts(session.id)
+      assert.equal(next.state, "published")
+      assert.equal(rows.length, 2)
+      assert.equal(new Set(rows.map(row => row.threadID)).size, 2)
+      rows.forEach(expectFYI)
+    }
+    async function checkNative(same: boolean) {
+      const label = same ? "native question repeated verbatim" : "distinct final after native answer"
+      const session = await create(label)
+      await client.session.prompt({ sessionID: session.id,
+        text: same ? "NORMAL_RESULT NATIVE_QUESTION_REPEAT" : "NORMAL_RESULT NATIVE_QUESTION", delivery: "queue" })
+      const native = nativeForms(client)
+      const form = await until(`${label}: native form`, async () => (await native.list(root)).find(f => f.sessionID === session.id))
+      await native.reply(form, { [form.fields[0]!.key]: "Alpha" })
+      const completed = await finished(session.id, label)
+      const rows = await posts(session.id)
+      assert.equal(completed.state, same ? "skipped" : "published")
+      assert.equal(rows.length, same ? 0 : 1)
+      rows.forEach(expectFYI)
+    }
+    const results = await Promise.allSettled([checkRepeat(), checkNative(true), checkNative(false), ...[false, true].flatMap(threaded => {
+      const scope = threaded ? "reply thread" : "standalone"
+      return [
+        checkFinal(`${scope}: ordinary final`, threaded),
+        checkFinal(`${scope}: identical FYI`, threaded, { same: true, kind: "fyi" }),
+        checkFinal(`${scope}: identical question`, threaded, { same: true, kind: "question" }),
+        checkFinal(`${scope}: distinct FYI`, threaded, { same: false, kind: "fyi" }),
+        checkFinal(`${scope}: distinct question`, threaded, { same: false, kind: "question" }),
+      ]
+    })])
+    const failures = results.flatMap(result => result.status === "rejected" ? [result.reason] : [])
+    if (failures.length) throw new AggregateError(failures, "Strict all-finals regression")
+
+    const outside = join(root, "unapproved")
+    await mkdir(outside)
+    const child = await client.session.create({ title: "Child fixture", parentID: control.id,
+      location: { directory: root }, model: { providerID: "local", id: local } })
+    const unapproved = await client.session.create({ title: "Unapproved fixture",
+      location: { directory: outside }, model: { providerID: "local", id: local } })
+    await Promise.all([[child.id, "NORMAL_RESULT"], [unapproved.id, "NORMAL_RESULT"], [control.id, "Stop."]]
+      .map(async ([sessionID, text]) => {
+        await client.session.prompt({ sessionID, text, delivery: "queue" })
+        await client.experimental.session.wait({ sessionID }, { signal: AbortSignal.timeout(20000) })
+      }))
+    assert.equal((await guard.status({ sessionID: unapproved.id }, { ...requests, location: { directory: outside } })).enabled, false)
+    for (const sid of [unapproved.id, child.id, control.id]) {
+      assert.deepEqual((await guard.status({ sessionID: sid }, requests)).items, [])
+    }
+    const gated = [control.id, unapproved.id, child.id]
+    assert(!(await inbox.list({ disposition: "all", limit: 100 }, requests)).items.some(row => gated.includes(row.sessionID)))
+    assert.equal(classified, 0)
+    console.log(`PASS strict: standalone and threaded finals, current-execution duplicates, repeated independent finals, native repeat and post-answer FYI, eligibility gates, zero classifier calls (${(Date.now()-start)/1000}s)`)
   } else {
   async function settled(sid: string, state: string, kind?: string) {
     try {

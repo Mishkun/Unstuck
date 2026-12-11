@@ -41,6 +41,32 @@ test("a failed publication retries the same turn after restart", async () => {
   expect(f.records.get(original.id)?.state).toBe("published")
 })
 
+test("all-finals retry preserves its publication intent without classification", async () => {
+  const f = fixture()
+  f.p.classify = async () => { throw Error("unexpected classifier call") }
+  const attempts: string[] = []
+  f.p.publish = async item => {
+    expect(f.records.get(item.turnID)?.state).toBe("publish-pending")
+    attempts.push(`${item.sessionID}/${item.turnID}/${item.kind}`)
+    if (attempts.length === 1) throw Error("publication unavailable")
+  }
+  await inspect(f.p, true)
+  expect(f.records.get(original.id)?.state).toBe("unavailable")
+  await inspect(f.p)
+  await inspect(f.p, true)
+  expect(attempts).toEqual(Array(2).fill(`${original.sessionID}/${original.id}/final`))
+  expect(f.records.get(original.id)?.state).toBe("published")
+})
+
+test("all-finals keeps the privacy gate", async () => {
+  const f = fixture()
+  f.p.classify = async () => { throw Error("unexpected classifier call") }
+  f.setTurn({ ...original, finalText: "fixture ".repeat(1100) })
+  await inspect(f.p, true)
+  expect(f.records.get(original.id)?.reason).toBe("assistant text withheld by privacy filter")
+  expect(f.published).toEqual([])
+})
+
 test("optional, covered (agent already published), stopped, changed, unavailable Go: nothing published", async () => {
   for (const reason of ["optional", "covered", "stopped", "changed", "unavailable"]) {
     const f = fixture()

@@ -7,7 +7,7 @@ export type RecordState = "checking" | "unavailable" | "skipped" | "awaiting-res
   "resolved" | "reminder-pending" | "reminded" | "missing"
 export type Handoff = {
   sessionID: string; turnID: string; state: RecordState; reason?: string
-  reminderID: string; kind?: "ask" | "result"; replies: ReplyRef[]; since: number
+  reminderID: string; kind?: "ask" | "result" | "final"; replies: ReplyRef[]; since: number
   evidence?: string
 }
 export interface GuardPorts {
@@ -22,7 +22,7 @@ export interface GuardPorts {
 
 /** Caller serializes each SID. Save intent before publication; retries reuse
  * the deterministic request ID, so the inbox keeps one item per turn/thread. */
-export async function inspect(p: GuardPorts) {
+export async function inspect(p: GuardPorts, allFinals = false) {
   const turn = await p.current()
   if (!turn || turn.stopped || turn.reminderFor) return
   let item = await p.read(turn.id)
@@ -42,9 +42,15 @@ export async function inspect(p: GuardPorts) {
     return observed?.id === turn.id && !observed.stopped
   }
   try {
+    // Keep an unfinished final's policy when recovering its publication.
+    if (allFinals || item.kind === "final") {
+      if (turn.repeatsNativeQuestion || !turn.finalText.trim()) { await save("skipped"); return }
+      if (classifierText(turn.finalText) === undefined) { await save("unavailable", "assistant text withheld by privacy filter"); return }
+      item.kind = "final"
+    }
     await p.write(item)
-    let evidence = await p.evidence(turn, item)
     if (!item.kind) {
+      let evidence = await p.evidence(turn, item)
       const safe = classifierText(turn.finalText)
       if (safe === undefined) { await save("unavailable", "assistant text withheld by privacy filter"); return }
       if (turn.replies.length && !evidence.missing.length) { await save("resolved"); return }
@@ -64,7 +70,7 @@ export async function inspect(p: GuardPorts) {
         return
       }
     }
-    evidence = await p.evidence(turn, item)
+    const evidence = await p.evidence(turn, item)
     if (!await stillCurrent()) { await save("skipped", "a newer turn superseded this one"); return }
     if (item.replies.length ? !evidence.missing.length : evidence.coveredAsk) { await save("resolved"); return }
     await save("publish-pending")

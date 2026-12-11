@@ -8,8 +8,8 @@ export function handoffRequestID(turnID: string, threadID?: string) {
 
 /** Captured final messages use their own prefix: an info capture in a reply
  * thread must never match the retired notice filter below. */
-export function captureRequestID(turnID: string, threadID?: string) {
-  return `idle-capture:${turnID}:${threadID ?? "ask"}`
+export function captureRequestID(turnID: string, threadID?: string, standalone: "ask" | "final" = "ask") {
+  return `idle-capture:${turnID}:${threadID ?? standalone}`
 }
 
 // Use the original publication identity, which survives edits, expiry and

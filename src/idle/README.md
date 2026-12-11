@@ -59,21 +59,25 @@ scope; shutdown aborts and drains outstanding async guard work.
   "package": "/absolute/path/opencode-async-inbox",
   "options": {
     "idleHandoff": true,
-    "idleHandoffTrustedDirectories": ["/absolute/path/approved-project"]
+    "idleHandoffTrustedDirectories": ["/absolute/path/approved-project"],
+    "idleHandoffAllFinals": true
   }
 }
 ```
 
 - `idleHandoff?: boolean` defaults to enabled. `false` disables observation,
   recovery, classification and captures. Invalid values fail closed.
-- `idleHandoffTrustedDirectories?: string[]` is explicit consent to send filtered
-  final assistant text to the exact classifier below. Matches are exact; a parent
+- `idleHandoffTrustedDirectories?: string[]` opts directories into idle handoff,
+  including classification in the default mode. Matches are exact; a parent
   directory does not authorize descendants. An explicit empty list authorizes none.
   An invalid value fails closed.
 - If that list is absent, an explicitly configured string `projectRoot` opts in
   **only that exact location**. Neither an environment root nor the current-directory
   fallback grants consent. No explicit scope means no observation even when
   `idleHandoff` is omitted or true.
+- `idleHandoffAllFinals?: boolean`: only literal `true` enables all-finals
+  capture. It uses the same trust rules and never looks up or calls a classifier.
+  When omitted, the classifier-based behavior below is the default.
 
 ## Read-only activation and diagnostics
 
@@ -92,7 +96,26 @@ exact subscription predicate for that location without any classifier call.
 Pass `next` as `after` for the next page (50 records). Items contain only turn IDs,
 reply/thread references, durable state and allowlisted diagnostics, no transcript.
 
-## Behavior
+## All-finals behavior
+
+Each eligible successful root-session final becomes a captured `info` FYI, even
+if it looks like a question. A final after an Inbox reply goes in the verified
+reply thread; otherwise the capture starts a new thread. A matching FYI or
+question from the same session covers the final only if posted during this
+execution (and after the reply in the same thread for reply turns). Compare the
+full card brief, or the body for a post without a card. Decisions, checklists
+and reviews also cover their exact ask text; a bundled decision covers each
+question title. Abbreviated FYI titles and paraphrases do not count. A final that
+verbatim repeats a native question's prompt from this execution is skipped
+(ignoring surrounding whitespace). A distinct final after the native answer
+still becomes an FYI. Stopped turns and the existing privacy checks still apply.
+
+An execution started solely by synthetic input other than a linked Inbox reply,
+such as a background job or subagent notification, is not auto-captured. To
+surface a result from that continuation, the agent can explicitly post an FYI
+with `inbox_publish`.
+
+## Shared capture format and default behavior
 
 The guard never prompts the agent. When it fires, it publishes the session's
 final message itself, once, in the same idle check:
@@ -106,17 +129,17 @@ final message itself, once, in the same idle check:
   bubble inside capture corners and the reader label **Captured** instead of the
   question or update mark. Agents cannot set the marker: `inbox_publish` and
   `inbox_update` use a card schema without it.
-- **Priority** keeps the classifier's decision. An uncovered human ask from a
+- **Default priority** keeps the classifier's decision. An uncovered human ask from a
   successful root-session turn becomes an `async` question card. A result after a
   delivered inbox reply with no same-thread publication becomes an `info` FYI card
   in each such reply thread. Replies to a captured item reach the session as any
   other inbox reply.
-- **Duplicates**: nothing is published if the agent already published an async or
+- **Default duplicates**: nothing is published if the agent already published an async or
   blocking request in this turn (or a same-thread update after the reply), if a
   native question covered the ask, or if the same final message was already
   captured. Publication uses the deterministic request ID
-  `idle-capture:<turnID>:<threadID|ask>`, so retries return the same item.
-- Ordinary results without a delivered inbox reply are ignored. A reply turn that
+  `idle-capture:<turnID>:<threadID|ask|final>`, so retries return the same item.
+- In default mode, ordinary results without a delivered inbox reply are ignored. A reply turn that
   neither reports a result nor asks stays a private `awaiting-result` record.
 - Legacy automated diagnostics remain in storage but are filtered from inbox
   lists and history using their original publication identity. Records written by
@@ -158,6 +181,7 @@ evidence; missing inputs are not guessed.
 bun test tests/idle-guard.test.ts tests/idle-options.test.ts
 bun tests/idle-private.ts
 IDLE_DISABLED=1 bun tests/idle-private.ts
+IDLE_ALL_FINALS=1 bun tests/idle-private.ts
 ```
 
 Private tests use disposable state under the checkout, a loopback classifier
@@ -168,3 +192,7 @@ status, owner ask → one captured question with the first-sentence title and no
 synthetic prompt, a reply to it reaching the session and its result captured in
 the thread, agent publication and repeated capture suppressed, ordinary-result
 no-op, silent missing-result state, explicit stop and exact trust scope.
+The all-finals run verifies ordinary finals, identical and distinct manual
+FYIs/questions (standalone and threaded), matching finals on two independent
+human requests, and native-question repeats versus distinct post-answer FYIs,
+with zero classifier calls.

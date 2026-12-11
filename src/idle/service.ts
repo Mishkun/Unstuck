@@ -3,6 +3,7 @@ import { Session } from "@opencode/schema/session"
 import { SessionMessage } from "@opencode/schema/session-message"
 import { Effect, Schema, Stream } from "effect"
 import { InboxRpc } from "../plugin/rpc"
+import type { Message } from "../inbox/model"
 import { AsyncBoundary, toPromise } from "../plugin/adapters"
 import { classify } from "./classification"
 import { GuardFailure, inspect, type Handoff } from "./guard"
@@ -16,6 +17,18 @@ export const model = { providerID: Provider.ID.make("opencode-go"), id: Model.ID
 const prefix = "idle-handoff/"
 const key = (sid: string, turnID: string) => `${prefix}turn/${sid}/${turnID}`
 const normalize = (s: string) => s.trim().toLowerCase().replace(/\s+/g, " ")
+
+export function containsFinal(row: Pick<Message, "card" | "body">, finalText: string) {
+  const { card } = row
+  if (!card) return row.body.trim() === finalText
+  if (card.brief?.trim() === finalText) return true
+  // Structured requests expose the ask in the body and bundle question titles.
+  // An FYI or question card title, by contrast, may abbreviate a different brief.
+  if (card.kind === "decision" && "questions" in card &&
+      card.questions.some(question => question.title.trim() === finalText)) return true
+  return (card.kind === "decision" || card.kind === "checklist" || card.kind === "review") &&
+    row.body.trim() === finalText
+}
 
 /** Explicit directories take precedence, including an empty deny-all list.
  * projectRoot is opt-in only when supplied in options, never the cwd/env fallback. */
@@ -53,6 +66,7 @@ export function startIdleHandoff(ctx: Context) {
       ),
     }).pipe(Effect.orDie)
     if (!enabled) return
+    const allFinals = ctx.options.idleHandoffAllFinals === true
 
     const boundary = new AsyncBoundary()
     // Interrupt streams before aborting and draining their async domain work.
@@ -62,9 +76,9 @@ export function startIdleHandoff(ctx: Context) {
     const inbox = ctx.rpc(InboxRpc)
     const history = (threadID: string) => pages(cursor => run(inbox.history({ threadID, cursor })))
     type HistoryRow = Awaited<ReturnType<typeof history>>[number]
-    function progress(rows: HistoryRow[], sessionID: string, since: number) {
+    function progress(rows: HistoryRow[], sessionID: string, since: number, finalText?: string) {
       return rows.find(r => !r.activity && r.sessionID === sessionID && r.createdAt >= since &&
-        ["info", "async", "blocking"].includes(r.priority))
+        (finalText === undefined ? ["info", "async", "blocking"].includes(r.priority) : containsFinal(r, finalText)))
     }
 
     async function check(sessionID: string, recovery?: Handoff) {
@@ -93,42 +107,47 @@ export function startIdleHandoff(ctx: Context) {
           } catch { throw new GuardFailure(`classification unavailable: ${model.providerID}/${model.id}`) }
         },
         async evidence(turn: Turn, item: Handoff) {
+          const strict = item.kind === "final"
           const missing: ReplyRef[] = []
           for (const ref of item.replies) {
             const rows = await history(ref.threadID)
             const receipt = rows.find(r => r.sessionID === sessionID && r.activity?.type === "reply" && r.activity.reply.id === ref.replyID)
             if (!receipt || receipt.activity?.type !== "reply") throw new GuardFailure("inbox reply identity could not be verified")
             const since = Math.max(receipt.activity.reply.at, item.since)
-            const posted = progress(rows.filter(r => r.messageID !== receipt.messageID), sessionID, since)
+            const posted = progress(rows.filter(r => r.messageID !== receipt.messageID), sessionID, since, strict ? turn.finalText : undefined)
             if (posted) item.evidence = posted.priority === "info" ? "same-thread update posted" : "same-thread question posted; result not confirmed"
             if (!posted) missing.push(ref)
           }
           const requests = item.replies.length ? [] : await pages(cursor => run(inbox.list({ cursor, disposition: "all" })))
+          if (missing.length && item.evidence?.startsWith("same-thread")) item.evidence = "some delivered replies still lack same-thread updates"
+          if (strict) return { coveredAsk: requests.some(r => r.sessionID === sessionID &&
+            r.createdAt >= item.since && containsFinal(r, turn.finalText)), missing }
           const final = normalize(turn.finalText)
           const coveredAsk = turn.nativeQuestion || requests.some(r => r.sessionID === sessionID && (
             // The same final message was already captured, in any turn.
             (r.card?.kind === "question" || r.card?.kind === "fyi") && r.card.origin === "capture" && normalize(r.card.brief) === final ||
             (r.priority === "async" || r.priority === "blocking") &&
             (r.createdAt >= item.since || (r.disposition === "open" && final.includes(normalize(r.body))))))
-          if (missing.length && item.evidence?.startsWith("same-thread")) item.evidence = "some delivered replies still lack same-thread updates"
           return { coveredAsk, missing }
         },
         async publish(item, missing, turn) {
-          const threads = item.kind === "result" ? [...new Set(missing.map(r => r.threadID))] : [undefined]
+          const threads = item.kind === "result" || (item.kind === "final" && item.replies.length)
+            ? [...new Set(missing.map(r => r.threadID))] : [undefined]
           if (!threads.length) return
           const original = (await run(ctx.session.context({ sessionID: Session.ID.make(sessionID) }))).find(m => m.id === item.turnID)
           if (original?.type !== "assistant") throw new GuardFailure("original message unavailable")
           const text = original.content.filter(c => c.type === "text").map(c => c.text).join("\n").trim()
           if (!text || classifierText(text) === undefined) throw new GuardFailure("original message withheld")
-          const capture = capturePublication(text, item.kind ?? "ask")
+          const capture = capturePublication(text, item.kind === "final" ? "result" : item.kind ?? "ask")
           for (const threadID of threads) {
             const observed = await current()
             if (observed?.id !== turn.id || observed.stopped)
               throw new GuardFailure("session changed before capture publication")
-            await run(inbox.publish({ sessionID, threadID, requestID: captureRequestID(item.turnID, threadID), ...capture }))
+            const requestID = captureRequestID(item.turnID, threadID, item.kind === "final" ? "final" : "ask")
+            await run(inbox.publish({ sessionID, threadID, requestID, ...capture }))
           }
         },
-      })
+      }, allFinals)
     }
 
     const lanes = new Map<string, Promise<void>>()
