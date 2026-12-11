@@ -60,6 +60,7 @@ pub struct State {
     pub demo: bool,
     loaded: bool,
     pub(crate) show_projects: bool,
+    session_history_origin: Option<String>,
     hidden: bool,
     include_settled: bool,
     help: bool,
@@ -183,6 +184,29 @@ fn queue_project_label(row: &Value) -> String {
 fn local_project_path(row: &Value) -> Option<&str> {
     let path = field(&row["projects"][0], "path");
     (!path.is_empty() && project_source(row) == "local").then_some(path)
+}
+
+fn project_history_session(row: &Value) -> Option<String> {
+    let raw = field(row, "sessionID");
+    if let Ok([source, kind, id]) = serde_json::from_str::<[String; 3]>(raw) {
+        return (kind == "session" && !matches!(source.as_str(), "" | "unknown") && !id.is_empty())
+            .then(|| raw.to_owned());
+    }
+    if raw.starts_with("demo:") {
+        return Some(raw.to_owned());
+    }
+    // Older saved rows can carry a bare OpenCode ID. Do not route a bare
+    // remote ID from its display host; only sourceID is a routing identifier.
+    let legacy = raw.strip_prefix("ses_")?;
+    if legacy.is_empty() || !legacy.bytes().all(|c| c.is_ascii_alphanumeric()) {
+        return None;
+    }
+    let source = match (field(row, "sourceID"), field(row, "host")) {
+        ("", "" | "local") => "local",
+        ("", _) | ("unknown", _) => return None,
+        (source, _) => source,
+    };
+    Some(json!([source, "session", raw]).to_string())
 }
 
 fn queue_preview(body: &str) -> String {
@@ -813,9 +837,47 @@ impl State {
         if projects_tab {
             projects::prewarm(self);
         } else {
+            self.session_history_origin = None;
+            projects::clear_session_history(self);
             self.refresh();
         }
     }
+    fn switch_workspace(&mut self, projects_tab: bool, tx: &mut rune::Tx) {
+        let origin = if self.show_projects && !projects_tab {
+            self.session_history_origin.take()
+        } else {
+            None
+        };
+        self.tab(projects_tab);
+        if let Some(id) = origin.as_ref()
+            && self.selected.as_ref() != Some(id)
+            && self
+                .rows
+                .iter()
+                .any(|row| field(row, "id") == id && self.visible(row))
+        {
+            self.select(id.clone());
+        }
+        sidekick::reconcile(self, tx);
+        if origin.is_some() && self.selected == origin {
+            tx.focus_when_shown("reader-session-name", tx.by_keys());
+            tx.scroll_into_view("reader-session-name");
+        }
+    }
+
+    pub(crate) fn has_session_history_origin(&self) -> bool {
+        self.session_history_origin.is_some()
+    }
+
+    pub(crate) fn return_from_session_history(&mut self, tx: &mut rune::Tx) -> bool {
+        if !self.has_session_history_origin() {
+            return false;
+        }
+        tx.instant();
+        self.switch_workspace(false, tx);
+        true
+    }
+
     fn refresh_tab(&mut self) {
         if self.show_projects {
             projects::refresh(self);
@@ -836,6 +898,25 @@ impl State {
             projects::open_path(self, &path);
             sidekick::reconcile(self, tx);
         }
+    }
+    fn visit_linked_session(&mut self, tx: &mut rune::Tx) {
+        let Some(row) = self.selected_row() else {
+            return;
+        };
+        let Some(id) = project_history_session(row) else {
+            return;
+        };
+        let path = field(&row["projects"][0], "path");
+        if path.is_empty() {
+            self.notice = "No project is linked to this session.".into();
+            return;
+        }
+        let path = path.to_owned();
+        tx.instant();
+        self.tab(true);
+        self.session_history_origin = self.selected.clone();
+        projects::open_session_history(self, &path, &id, tx);
+        sidekick::reconcile(self, tx);
     }
     fn snapshot(&mut self, data: Value) {
         if let Some(scopes) = data.get("parkedWork")
@@ -1177,7 +1258,7 @@ fn poll_at(s: &mut State, visible: bool, tx: &mut rune::Tx, now: Instant) -> boo
         let result = event.error.map_or_else(
             || Ok(event.result.unwrap_or(Value::Null)),
             |error| {
-                if unknown && !method.starts_with("projects.") {
+                if unknown && method != "session.history" && !method.starts_with("projects.") {
                     Err(format!("{error} Check the thread before trying again."))
                 } else {
                     Err(error)
@@ -1207,6 +1288,7 @@ fn poll_at(s: &mut State, visible: bool, tx: &mut rune::Tx, now: Instant) -> boo
                     }
                 }
             }
+            "session.history" => projects::received(s, event.id, &method, result),
             "history" => {
                 s.receive_history(event.id, &params, result);
             }
@@ -1261,6 +1343,9 @@ fn poll_at(s: &mut State, visible: bool, tx: &mut rune::Tx, now: Instant) -> boo
                 projects::received(s, event.id, &method, result);
                 if m == "projects.detail" {
                     projects::focus_requested_followup(s, tx);
+                }
+                if matches!(m, "projects.preview" | "projects.list" | "projects.detail") {
+                    projects::resolve_session_history(s, tx);
                 }
             }
             _ => match result {

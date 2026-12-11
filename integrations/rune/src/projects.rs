@@ -16,6 +16,7 @@ pub(crate) use layout::{header, open_control, view};
 mod session_actions;
 pub use session_actions::{followup_unsaved, pane_paste, receive_followup, receive_images};
 mod session_creation;
+mod session_history;
 pub use session_creation::receive_session_create;
 mod new_project;
 pub use new_project::{creation_dialog, creation_open, creation_unsaved, receive_create};
@@ -189,6 +190,7 @@ pub struct Projects {
     cursor: Option<String>,
     expanded_closed: HashSet<String>,
     selected_session: Option<String>,
+    history: session_history::History,
     captain_followup: Option<String>,
     session_actions: session_actions::Actions,
     session_creation: std::collections::HashMap<String, session_creation::Creation>,
@@ -305,6 +307,7 @@ pub fn open(s: &mut State) {
 /// Open the tasks of an attributed project only when it belongs to the catalog.
 pub fn open_path(s: &mut State, path: &str) {
     s.projects.pending_path = None;
+    s.projects.history.clear();
     if s.projects.tab != Tab::Tasks {
         session_actions::clear_editor_focus(&mut s.projects);
     }
@@ -334,7 +337,20 @@ fn missing_project(s: &mut State, path: &str) {
     s.notice = format!("Project {path} is not in the loaded list. Refresh Projects and try again.");
 }
 
+pub(crate) fn open_session_history(s: &mut State, path: &str, id: &str, tx: &mut rune::Tx) {
+    session_history::open_at(s, path, id, tx);
+}
+
+pub(crate) fn clear_session_history(s: &mut State) {
+    s.projects.history.clear();
+}
+
+pub(crate) fn resolve_session_history(s: &mut State, tx: &mut rune::Tx) {
+    session_history::resolve_target(s, tx);
+}
+
 fn leave_selection(p: &mut Projects) {
+    p.history.clear();
     session_actions::clear_editor_focus(p);
     if let Some(previous) = p.selected.take()
         && p.list.iter().any(|entry| entry.path == previous)
@@ -470,7 +486,7 @@ pub fn key_hints(s: &State) -> Vec<(&'static str, &'static str)> {
         hints.retain(|(key, _)| {
             matches!(
                 *key,
-                "j/k" | "g/G" | "h / Esc" | "t" | "m" | "Ctrl-X r" | "z" | "d" | "x" | "b"
+                "j/k" | "g/G" | "h / Esc" | "t" | "m" | "l" | "Ctrl-X r" | "z" | "d" | "x" | "b"
             ) || (*key == "l / Enter" && s.projects.tab == Tab::Tasks)
         });
     }
@@ -528,6 +544,7 @@ pub fn received(s: &mut State, id: u64, method: &str, result: Result<Value, Stri
                 Err(e) => s.projects.list_error = Some(e),
             }
         }
+        "session.history" => session_history::receive(s, id, result),
         "projects.detail" => receive_detail(s, id, result.and_then(decode::<Detail>), false),
         "session.open" if s.projects.open_request == Some(id) => {
             s.projects.open_request = None;
@@ -586,7 +603,9 @@ fn apply_catalog(s: &mut State, entries: Vec<CatalogEntry>, confirmed: bool) {
         p.pending_path = None;
         if changed || refresh {
             let reader = p.reader;
+            let target = p.history.take_target_for(&path);
             select(s, path);
+            s.projects.history.restore_target(target);
             s.projects.reader = reader;
         } else if p.detail.is_none() {
             p.detail = outline(p, &path);
@@ -608,10 +627,12 @@ pub(crate) fn receive_local_detail(s: &mut State, id: u64, value: Value, tx: &mu
             .is_some_and(|key| key.starts_with("project-session-"));
     receive_detail(s, id, decode::<Detail>(value), true);
     if focused_session
+        && !s.projects.history.has_target()
         && s.projects.detail.as_ref().is_some_and(|detail| detail.local_only)
     {
         keyboard::focus_reader(s, tx);
     }
+    resolve_session_history(s, tx);
 }
 
 fn receive_detail(s: &mut State, id: u64, result: Result<Detail, String>, partial: bool) {
@@ -653,6 +674,9 @@ fn receive_detail(s: &mut State, id: u64, result: Result<Detail, String>, partia
         creation.reconcile(&mut detail);
     }
     if active {
+        if !partial {
+            p.history.retain_session(&detail);
+        }
         // Keep the currently addressed follow-up even if live results reorder sessions.
         let previous = p.selected_session.as_ref().or_else(|| {
             let detail = p.detail.as_ref().filter(|detail| !detail.preview)?;
@@ -1279,12 +1303,16 @@ mod tests {
             );
             assert_eq!(rect(&rt, "project-session-demo:projects-0101")[3], 68.);
             assert_eq!(
-                at_right(rect(&rt, "project-session-demo:projects-0101-state")),
+                at_right(rect(&rt, "project-history-toggle-demo:projects-0101")),
                 1064.
             );
             assert_eq!(
+                at_right(rect(&rt, "project-session-demo:projects-0101-state")),
+                1026.
+            );
+            assert_eq!(
                 at_right(rect(&rt, "project-session-demo:projects-0101-goal")),
-                1004.
+                966.
             );
             assert_eq!(
                 rect(&rt, "project-followup-shell"),

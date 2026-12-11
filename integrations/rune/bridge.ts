@@ -22,6 +22,7 @@ import type { ReadItem } from "../../src/unread/service"
 import { ImageRepliesUnavailable, imageBytes, imageSchema, imagesSchema, MAX_IMAGE_BYTES, validateImages, type ReplyImage } from "../../src/replies/images"
 import { checklistSend, isChecklistChanged } from "../../src/checklist/schema"
 import { bundleSend, isQuestionBundleRejected } from "../../src/forms/bundle"
+import { sessionHistoryInput, collectSessionHistory, SessionHistoryReader, SessionHistoryCursorError, SessionHistoryTooLarge } from "../../src/inbox/session-history"
 
 /**
  * Rune native app protocol v1. One request/response per UTF-8 JSON line.
@@ -87,6 +88,7 @@ const schemas = {
   "projects.images.import": z.strictObject({paths:z.array(text).min(1).max(4),images:imagesSchema.optional()}),
   "session.open": z.strictObject({ sessionID: text }),
   "session.status": z.strictObject({ sessionID: text }),
+  "session.history": sessionHistoryInput,
   "review.open": message,
   "evidence.open": revisionMessage.extend({ index: z.number().int().nonnegative() }),
   "file.open": message.extend({ href: text.max(8192) }),
@@ -110,7 +112,7 @@ export interface Dependencies {
   openURL?: (url: string) => Promise<unknown>
   annotate?: (row: Row, signal: AbortSignal, opened: () => void) => Promise<string | undefined>
 }
-const reads = new Set<Method>(["snapshot", "snapshot.progressive", "history", "session.status", "draft.get", "checklist.get", "questions.get", "form.get", "projects.list", "projects.preview", "projects.detail", "annotate.status"])
+const reads = new Set<Method>(["snapshot", "snapshot.progressive", "history", "session.status", "session.history", "draft.get", "checklist.get", "questions.get", "form.get", "projects.list", "projects.preview", "projects.detail", "annotate.status"])
 const failure = (id: string | null, code: string, message: string, outcome: "not_started" | "unknown"): Response =>
   ({ id, ok: false, error: { code, message, outcome, retryable: false } })
 class InputError extends Error {}
@@ -357,6 +359,7 @@ function qualifyPark(scope:ParkedWork) {
 export function createBridge(deps: Dependencies) {
   const { inbox } = deps
   const api = inbox.api
+  const sessionHistory = new SessionHistoryReader()
   const seen = new Set<string>()
   let progressiveEnabled = false
   const previous = new Map<string, Question[]>()
@@ -505,6 +508,17 @@ export function createBridge(deps: Dependencies) {
       case "snapshot": return snapshot()
       case "history": return api.history(p.threadID)
       case "session.status": return {status: await api.senderStatus(p.sessionID)}
+      case "session.history": {
+        const {host, id} = target(p.sessionID, "session")
+        const scope = identity(host, "session", id)
+        const page = await sessionHistory.page(scope, p.cursor, async signal => {
+          const connection = await inbox.get(host)
+          signal.throwIfAborted()
+          const items = await connection.sessionHistoryInbox(id, signal)
+          return collectSessionHistory(items, connection.sessionHistoryNative(id, signal))
+        })
+        return {...page, items: page.items.map(item => ({...item, id: identity(host, "history", item.id)}))}
+      }
       case "markRead": return api.markRead(p.items)
       case "acknowledge": return api.acknowledge(p.messageID)
       case "draft.get": return api.getDraft(p.messageID)
@@ -742,6 +756,10 @@ export function createBridge(deps: Dependencies) {
           return failure(id, "checklist_changed", "The checklist changed before Send", "not_started")
         if (name === "questions.send" && isQuestionBundleRejected(error))
           return failure(id, "question_bundle_rejected", "The answers were not submitted. Reload the current question card.", "not_started")
+        if (error instanceof SessionHistoryCursorError)
+          return failure(id, "history_cursor_unavailable", error.message, "not_started")
+        if (error instanceof SessionHistoryTooLarge)
+          return failure(id, "history_too_large", error.message, "not_started")
         if (error instanceof ProjectSessionUnconfirmed) return failure(id, "session_unconfirmed", error.message, "unknown")
         if (error instanceof InputError || error instanceof FileLinkError || error instanceof ImageRepliesUnavailable || error instanceof ProjectInputError) return failure(id, "unavailable_target", error.message, "not_started")
         // Never leak provider payloads, private URLs, headers or stack traces.
@@ -751,6 +769,7 @@ export function createBridge(deps: Dependencies) {
       }
     },
     async close() {
+      await sessionHistory.close()
       for (const entry of annotations.values()) entry.controller.abort()
       await Promise.all([...annotations.values()].map(entry => entry.done))
       await Promise.all([...mediaDirectories].map(directory => rm(directory, { recursive: true, force: true })))
@@ -790,8 +809,9 @@ export async function runStdio(bridge: ReturnType<typeof createBridge>, input: N
       catch { output(JSON.stringify(failure(null, "invalid_json", "Expected a JSON line", "not_started"))); continue }
       const method = typeof request === "object" && request !== null && "method" in request ? request.method : undefined
       const projectRead = method === "projects.preview" || method === "projects.list" || method === "projects.detail"
-      if (method === "snapshot.progressive" || method === "history" || method === "session.status" || projectRead) {
-        const refresh = bridge.handle(request, emit, method === "history" || projectRead ? mutations : undefined).then(emit)
+      const historyRead = method === "history" || method === "session.history"
+      if (method === "snapshot.progressive" || historyRead || method === "session.status" || projectRead) {
+        const refresh = bridge.handle(request, emit, historyRead || projectRead ? mutations : undefined).then(emit)
         refreshes.add(refresh)
         void refresh.then(() => refreshes.delete(refresh), error => {
           transportError = error

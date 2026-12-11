@@ -214,7 +214,10 @@ pub(super) fn reference(s: &State, compact: bool) -> Vec<(&'static str, Vec<Hint
         sections.push((
             "SIDEKICK",
             vec![
-                ("a", "Annotate the card in Plannotator; feedback goes to the draft"),
+                (
+                    "a",
+                    "Annotate the card in Plannotator; feedback goes to the draft",
+                ),
                 ("c", "Cancel annotation from the card"),
                 ("o", "Open sidekick"),
                 ("⌘[", "Previous stop / return to Inbox"),
@@ -515,8 +518,7 @@ pub(crate) fn key(s: &mut State, event: &KeyEvent, tx: &mut Tx, compact: bool) -
     match input {
         "1" | "2" => {
             tx.blur();
-            s.tab(input == "2");
-            sidekick::reconcile(s, tx);
+            s.switch_workspace(input == "2", tx);
             return true;
         }
         "r" => {

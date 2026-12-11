@@ -1,10 +1,11 @@
-import { OpenCode } from "@opencode/client"
+import { OpenCode, withMediaRefs } from "@opencode/client"
 import { OpenCode as EffectOpenCode } from "@opencode/client/effect"
 import { Service, type Endpoint } from "@opencode/client/service"
 import { Effect, Option, Schedule, Stream } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http"
 import { InboxRpc } from "../plugin/rpc"
 import { ImageRepliesUnavailable } from "../replies/images"
+import { SessionHistoryTooLarge } from "./session-history"
 import type { Draft, List, Page } from "../inbox/model"
 import { readSenderStatus } from "../inbox/sender-status"
 import type { ChecklistSend, StepEdit } from "../checklist/schema"
@@ -34,6 +35,7 @@ export async function connect(directory = process.cwd(), endpoint?: Endpoint) {
     Effect.provideServiceEffect(HttpClient.HttpClient, http),
   ))
   const rpc = effectClient.rpc(InboxRpc)
+  const mediaClient = withMediaRefs(client)
   const options = { location: { directory } }
   let ready = false
   const coldRegistration = Schedule.spaced(125).pipe(Schedule.upTo({ duration: 5000 }))
@@ -77,6 +79,27 @@ export async function connect(directory = process.cwd(), endpoint?: Endpoint) {
     attribution: (sessionID: string, signal?: AbortSignal) => call(rpc.attribution({sessionID},options), signal),
     list: (filters: List = {}) => read(cursor => rpc.list(omitUndefined({ ...filters, cursor }), options)),
     history: (threadID: string) => read(cursor => rpc.history(omitUndefined({ threadID, cursor }), options)),
+    sessionHistoryInbox: (sessionID: string, signal: AbortSignal) =>
+      Effect.runPromise(initialRead(rpc.sessionHistoryInbox({sessionID}, options)).pipe(
+        Effect.mapError(error => (error as {type?: string})?.type === "history_too_large"
+          ? new SessionHistoryTooLarge()
+          : error),
+      ), {signal}),
+    async *sessionHistoryNative(sessionID: string, signal: AbortSignal) {
+      let cursor: string | undefined
+      const seen = new Set<string>()
+      do {
+        signal.throwIfAborted()
+        const page = await mediaClient.message.list({sessionID, limit: 100,
+          ...(cursor ? {cursor} : {order: "desc"})}, {signal})
+        yield* page.data
+        cursor = page.cursor.next ?? undefined
+        if (cursor) {
+          if (seen.has(cursor)) throw Error("Session history cursor did not advance")
+          seen.add(cursor)
+        }
+      } while (cursor)
+    },
     getDraft: (messageID: string) => call(rpc.getDraft({messageID},options).pipe(Effect.map(r=>r.draft))),
     getChecklist: (messageID: string) => call(rpc.getChecklist({messageID},options)),
     getQuestions: (messageID: string) => call(rpc.getQuestions({messageID},options)),

@@ -45,8 +45,7 @@ fn workspace_tab(s: &State, key: &str, name: &str, projects_tab: bool) -> El {
             if remember_focus {
                 tx.blur();
             }
-            s.tab(projects_tab);
-            sidekick::reconcile(s, tx);
+            s.switch_workspace(projects_tab, tx);
         })
 }
 fn control_face(
@@ -249,7 +248,7 @@ fn toolbar(s: &State, width: f32, compact: bool) -> El {
                         .transition(rune::Transition::none()),
                 )
                 .child(
-                    reader_identity(s, &Identity::from_row(selected), false)
+                    reader_identity(s, selected, &Identity::from_row(selected), false)
                         .transition(rune::Transition::none()),
                 )
         } else {
@@ -878,7 +877,26 @@ fn reader_context(s: &State, r: &Value, leading: El) -> El {
     context
 }
 
-fn reader_identity(s: &State, identity: &Identity, leading: bool) -> El {
+fn reader_identity(s: &State, r: &Value, identity: &Identity, leading: bool) -> El {
+    let linked = project_history_session(r).is_some();
+    let name = label(
+        &identity.name,
+        12.,
+        450.,
+        if linked { BLUE } else { g::SECONDARY },
+    )
+    .key("reader-session-name")
+    .truncate();
+    let name = if linked {
+        name.help(format!("View history · {}", identity.session_description()))
+            .role("link")
+            .focusable(true)
+            .press_on_return()
+            .focus_ring(2., 2., paint(BLUE))
+            .on_press(State::visit_linked_session)
+    } else {
+        name.help(identity.session_description())
+    };
     row()
         .key("reader-identity")
         .min_w(140.)
@@ -886,12 +904,7 @@ fn reader_identity(s: &State, identity: &Identity, leading: bool) -> El {
         .gap(5.)
         .center_y()
         .child(session_icon(identity, leading).key("reader-session-icon"))
-        .child(
-            label(&identity.name, 12., 450., g::SECONDARY)
-                .key("reader-session-name")
-                .truncate()
-                .help(identity.session_description()),
-        )
+        .child(name)
         .child(
             row().w(56.).min_w(56.).center().child(
                 label(s.session_status_text(), 11., 500., s.session_status_tone())
@@ -976,7 +989,7 @@ fn reader(s: &State, cx: &mut Cx<State>, compact: bool) -> El {
             .transition(rune::Transition::none())
             .w_full()
             .px(g::READER_INSET)
-            .child(reader_identity(s, &identity, true))
+            .child(reader_identity(s, r, &identity, true))
     };
     if compact {
         let controls = row()
@@ -1285,7 +1298,18 @@ fn legend(s: &State, width: f32, compact: bool) -> El {
             && !(s.show_projects && matches!(key, "d" | "l / Enter" | "Enter"))
             && !matches!(
                 key,
-                "j/k" | "l" | "a" | "c" | "x" | "z" | "b" | "o" | "⌘W" | "o / Enter" | "o / ⌘]" | "h / Esc"
+                "j/k"
+                    | "l"
+                    | "a"
+                    | "c"
+                    | "x"
+                    | "z"
+                    | "b"
+                    | "o"
+                    | "⌘W"
+                    | "o / Enter"
+                    | "o / ⌘]"
+                    | "h / Esc"
             )
         {
             continue;

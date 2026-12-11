@@ -761,16 +761,12 @@ fn new_approvals_arrive_while_the_last_rejection_receipt_is_selected() {
         pump(&mut ui);
         assert_rows(&ui, &[]);
         let elements = ui.elements();
-        assert!(
-            elements
-                .iter()
-                .any(|e| e.text.as_deref() == Some("Waiting for you"))
-        );
-        assert!(
-            !elements
-                .iter()
-                .any(|e| e.text.as_deref() == Some("Blocking"))
-        );
+        assert!(elements
+            .iter()
+            .any(|e| e.text.as_deref() == Some("Waiting for you")));
+        assert!(!elements
+            .iter()
+            .any(|e| e.text.as_deref() == Some("Blocking")));
 
         changed(&mut ui);
         if stalled {
@@ -796,9 +792,11 @@ fn new_approvals_arrive_while_the_last_rejection_receipt_is_selected() {
                     .unwrap()
                     .clone();
                 let source = field(&form, "sourceID");
-                form["id"] = json!(
-                    json!([source, "native", format!("permission:per_new_{index}")]).to_string()
-                );
+                form["id"] =
+                    json!(
+                        json!([source, "native", format!("permission:per_new_{index}")])
+                            .to_string()
+                    );
                 for key in ["source", "priority", "projects"] {
                     form.as_object_mut().unwrap().remove(key);
                 }
@@ -889,7 +887,10 @@ fn wide_reader_uses_the_pane_and_keeps_context_beside_actions() {
     assert_eq!(shell[0] + shell[2] - send[0] - send[2], 16.);
     assert_eq!(send[1] + send[3], attach[1] + attach[3]);
     assert_eq!(rect("reader-context-icon")[0], scroll[0] + 16.);
-    assert_eq!(rect("open-session")[0] + rect("open-session")[2], 1536. - 6.);
+    assert_eq!(
+        rect("open-session")[0] + rect("open-session")[2],
+        1536. - 6.
+    );
     let center = |[_, y, _, h]: [f32; 4]| y + h / 2.;
     for key in [
         "projects-tab",
@@ -930,6 +931,257 @@ fn wide_reader_uses_the_pane_and_keeps_context_beside_actions() {
             && i.params[0] == 2.
             && i.border == crate::graphite::paint(crate::graphite::ACCENT).premul_srgb(1.)
     }));
+}
+
+#[test]
+fn session_breadcrumb_opens_the_exact_host_and_restores_focus_by_mouse_and_keyboard() {
+    let local = r#"["local","session","ses_shared"]"#;
+    let remote = r#"["ssh:other","session","ses_shared"]"#;
+    let path = "projects/source";
+    for (width, keyboard) in [(1536., false), (390., true)] {
+        let mut state = State::default();
+        fixture_timeline(&mut state);
+        let row = state
+            .rows
+            .iter_mut()
+            .find(|row| row["id"] == "docs")
+            .unwrap();
+        row["sessionID"] = json!(remote);
+        row["projects"] = json!([{"path":path,"name":"Source"}]);
+        let saved = serde_json::from_value(json!({
+            "at": state.now(),
+            "list": [
+                {"path":"projects/unrelated","name":"Unrelated","status":"in-progress","open":1,"active":1,"closed":0},
+                {"path":path,"name":"Source","status":"in-progress","open":1,"active":1,"closed":0}
+            ],
+            "outlines": {},
+            "details": [[path, {"tasks": [], "sessions": [
+                {"id":local,"title":"Same session ID · local","status":"working"},
+                {"id":remote,"title":"Same session ID · remote","status":"idle"}
+            ]}]]
+        })).unwrap();
+        projects::restore(&mut state, saved);
+        let mut ui = Runtime::new(state, view, (width, 760.), Env::default());
+        ui.frame(0.);
+        if keyboard {
+            for _ in 0..50 {
+                if ui.presented_focus_key() == Some("reader-session-name") {
+                    break;
+                }
+                press(&mut ui, Key::Tab);
+            }
+            assert_eq!(ui.presented_focus_key(), Some("reader-session-name"));
+            press(&mut ui, Key::Enter);
+        } else {
+            tap(&mut ui, "reader-session-name");
+        }
+        assert!(ui.state.show_projects);
+        assert_eq!(
+            ui.presented_focus_key(),
+            Some(format!("project-session-{remote}").as_str())
+        );
+        assert!(ui.find(&format!("project-history-{remote}")).is_some());
+        assert!(ui.find(&format!("project-history-{local}")).is_none());
+        if keyboard {
+            leader(&mut ui);
+            letter(&mut ui, "1");
+        } else {
+            tap(&mut ui, "inbox-tab");
+        }
+        assert!(!ui.state.show_projects);
+        assert_eq!(ui.state.selected.as_deref(), Some("docs"));
+        assert_eq!(ui.presented_focus_key(), Some("reader-session-name"));
+    }
+}
+
+fn local_session_history_fixture() -> (State, &'static str, &'static str) {
+    let path = "projects/native-demo";
+    let session = r#"["local","session","ses_History"]"#;
+    let mut state = State::default();
+    fixture_timeline(&mut state);
+    state.demo = false;
+    projects::fixture_sidekick_sessions(&mut state, session);
+    state.show_projects = false;
+    let row = state
+        .rows
+        .iter_mut()
+        .find(|row| row["id"] == "docs")
+        .unwrap();
+    row["sessionID"] = json!(session);
+    row["projects"] = json!([{"path":path,"name":"Native workspace"}]);
+    (state, path, session)
+}
+
+#[test]
+fn offline_session_breadcrumb_back_restores_the_original_card_and_keeps_followup_addressed() {
+    for keyboard in [false, true] {
+        let (state, path, session) = local_session_history_fixture();
+        let original = state.selected_row().unwrap().clone();
+        let mut ui = Runtime::new(state, view, (390., 760.), Env::default());
+        ui.frame(0.);
+        tap(&mut ui, "reader-session-name");
+        assert!(ui
+            .find(&format!("project-history-more-{session}"))
+            .is_some());
+        assert!(ui.elements().iter().any(|e| {
+            e.text.as_deref() == Some("Offline. Connect the bridge to load history.")
+        }));
+
+        if keyboard {
+            // An Inbox refresh can move the selection while Projects is showing.
+            ui.update(|s, _| s.show_selection("verify".into()));
+            press(&mut ui, Key::Escape);
+        } else {
+            tap(&mut ui, "projects-back");
+        }
+        assert!(!ui.state.show_projects, "Back should leave Projects");
+        assert_eq!(ui.state.selected_row(), Some(&original));
+        assert_eq!(ui.presented_focus_key(), Some("reader-session-name"));
+
+        // Reconnecting while the history panel is offline must not retarget a send.
+        tap(&mut ui, "reader-session-name");
+        let (backend, requests, _) = Backend::test_channels();
+        ui.state.test_history_backend(backend);
+        letter(&mut ui, "i");
+        assert_eq!(
+            ui.presented_focus_key(),
+            Some(format!("project-followup-{session}").as_str())
+        );
+        letter(&mut ui, "Follow up with the source session");
+        ui.key(KeyEvent {
+            key: Key::Enter,
+            mods: Mods {
+                cmd: true,
+                ..Default::default()
+            },
+        });
+        ui.frame(0.);
+        let (_, request) = requests.try_recv().expect("follow-up was not sent");
+        assert_eq!(request["method"], "projects.followup");
+        assert_eq!(request["params"]["path"], path);
+        assert_eq!(request["params"]["sessionID"], session);
+        assert_eq!(
+            request["params"]["text"],
+            "Follow up with the source session"
+        );
+        assert!(request["params"].get("intent").is_none());
+        assert!(requests.try_recv().is_err());
+    }
+}
+
+#[test]
+fn session_history_loads_50_then_100_then_102_from_inbox_and_projects() {
+    for from_inbox in [true, false] {
+        let (mut state, path, session) = local_session_history_fixture();
+        let (backend, requests, responses) = Backend::test_channels();
+        state.test_history_backend(backend);
+        let mut ui = Runtime::new(state, view, (1080., 760.), Env::default());
+        ui.frame(0.);
+        if from_inbox {
+            tap(&mut ui, "reader-session-name");
+        } else {
+            tap(&mut ui, "projects-tab");
+            letter(&mut ui, "h");
+            tap(&mut ui, &format!("project-{path}"));
+            letter(&mut ui, "m");
+            tap(&mut ui, &format!("project-history-toggle-{session}"));
+        }
+
+        let more = format!("project-history-more-{session}");
+        let item_prefix = format!("project-history-item-{session}-");
+        for (start, end, before, cursor) in [
+            (52, 102, None, Some("before-52")),
+            (2, 52, Some("before-52"), Some("before-2")),
+            (0, 2, Some("before-2"), None),
+        ] {
+            let history_reads: Vec<_> = requests
+                .try_iter()
+                .filter(|(_, req)| req["method"] == "session.history")
+                .collect();
+            let [(id, req)] = history_reads.as_slice() else {
+                panic!(
+                    "Expected exactly one history read for cursor {before:?}: {history_reads:?}"
+                );
+            };
+            let params = match before {
+                Some(cursor) => json!({"sessionID":session, "cursor":cursor}),
+                None => json!({"sessionID":session}),
+            };
+            assert_eq!(req["params"], params);
+            let items: Vec<_> = (start..end)
+                .map(|index| {
+                    json!({
+                        "id": index.to_string(),
+                        "role": "user",
+                        "text": format!("Message {index}"),
+                        "at": DateTime::from_timestamp(index, 0).unwrap().to_rfc3339(),
+                    })
+                })
+                .collect();
+            responses
+                .send(crate::backend::Response {
+                    id: *id,
+                    partial: false,
+                    result: Some(json!({"items":items, "cursor":cursor})),
+                    error: None,
+                    error_detail: None,
+                })
+                .unwrap();
+            ui.update(|s, tx| {
+                poll(s, false, tx);
+            });
+            ui.frame(0.);
+            let rendered: Vec<_> = ui
+                .elements()
+                .into_iter()
+                .filter_map(|e| e.key?.strip_prefix(&item_prefix)?.parse::<i64>().ok())
+                .collect();
+            assert_eq!(rendered, (start..102).collect::<Vec<_>>());
+            assert_eq!(ui.find(&more).is_some(), cursor.is_some());
+            if cursor.is_some() {
+                tap(&mut ui, &more);
+            }
+        }
+        assert!(requests.try_recv().is_err());
+    }
+}
+
+#[test]
+fn session_breadcrumb_without_a_project_keeps_the_inbox_reader() {
+    let mut state = State::default();
+    fixture_timeline(&mut state);
+    state
+        .rows
+        .iter_mut()
+        .find(|row| row["id"] == "docs")
+        .unwrap()["projects"] = json!([]);
+    let mut ui = Runtime::new(state, view, (1536., 760.), Env::default());
+    ui.frame(0.);
+    tap(&mut ui, "reader-session-name");
+    assert!(!ui.state.show_projects);
+    assert_eq!(ui.state.selected.as_deref(), Some("docs"));
+    assert_eq!(ui.state.notice, "No project is linked to this session.");
+}
+
+#[test]
+fn session_breadcrumb_with_missing_project_reports_the_path_and_returns_to_the_reader() {
+    let mut state = State::default();
+    fixture_timeline(&mut state);
+    state.demo = true;
+    projects::fixture(&mut state);
+    let mut ui = Runtime::new(state, view, (1536., 760.), Env::default());
+    ui.frame(0.);
+    tap(&mut ui, "reader-session-name");
+    assert!(ui.state.notice.contains("projects/docs"));
+    assert!(ui.elements().iter().all(|element| {
+        !element
+            .key
+            .as_deref()
+            .is_some_and(|key| key.starts_with("project-history-"))
+    }));
+    tap(&mut ui, "inbox-tab");
+    assert_eq!(ui.state.selected.as_deref(), Some("docs"));
+    assert_eq!(ui.presented_focus_key(), Some("reader-session-name"));
 }
 
 #[test]
@@ -1014,11 +1266,9 @@ fn long_session_title_keeps_kind_separator_and_equal_titlebar_action_spacing() {
         6.
     );
     let actions = ["archive", "snooze", "refresh", "open-session"].map(|key| get(key).rect);
-    assert!(
-        actions
-            .windows(2)
-            .all(|pair| pair[1][0] - right(pair[0]) == 2.)
-    );
+    assert!(actions
+        .windows(2)
+        .all(|pair| pair[1][0] - right(pair[0]) == 2.));
 }
 
 #[test]
@@ -1124,11 +1374,10 @@ fn collapsed_history_uses_one_ellipsized_line_and_expands_to_the_original() {
     assert_eq!(preview.rect[3] - preview.text_size.unwrap()[1], 4.);
     tap(&mut ui, "history-post-draft");
     assert!(ui.find("history-post-draft-preview").is_none());
-    assert!(
-        ui.elements()
-            .iter()
-            .any(|e| e.text.as_deref() == Some("Original last paragraph."))
-    );
+    assert!(ui
+        .elements()
+        .iter()
+        .any(|e| e.text.as_deref() == Some("Original last paragraph.")));
 }
 
 #[test]
@@ -1258,16 +1507,12 @@ fn update_renders_one_sentence_as_title_and_real_markdown_links_below() {
         .unwrap()
         .rect;
     assert_eq!(composer[1], scroll[1] + scroll[3]);
-    assert!(
-        elements
-            .iter()
-            .any(|e| e.text.as_deref() == Some("The setup guide is ready."))
-    );
-    assert!(
-        elements
-            .iter()
-            .any(|e| e.role == "link" && e.label.as_deref() == Some("Graphite style guide"))
-    );
+    assert!(elements
+        .iter()
+        .any(|e| e.text.as_deref() == Some("The setup guide is ready.")));
+    assert!(elements
+        .iter()
+        .any(|e| e.role == "link" && e.label.as_deref() == Some("Graphite style guide")));
     assert!(!elements.iter().any(|e| {
         e.path.contains("reader-scroll")
             && e.text
@@ -1299,11 +1544,10 @@ fn timeline_keyboard_reveals_older_entries_and_expands_long_messages() {
     letter(&mut ui, "k");
     assert_eq!(ui.presented_focus_key(), Some("history-post-early-0"));
     press(&mut ui, Key::Enter);
-    assert!(
-        ui.elements()
-            .iter()
-            .any(|e| e.text.as_deref() == Some("▾ Less"))
-    );
+    assert!(ui
+        .elements()
+        .iter()
+        .any(|e| e.text.as_deref() == Some("▾ Less")));
     assert_eq!(ui.state.selected.as_deref(), Some("docs"));
     assert!(ui.state.triage.is_empty());
 }
@@ -1527,10 +1771,9 @@ fn keyboard_only_navigation_and_triage_have_distinct_scopes() {
     letter(&mut ui, "l");
     assert!(ui.state.compact_reader);
     assert_eq!(ui.state.selected.as_deref(), Some(first.as_str()));
-    assert!(
-        ui.presented_focus_key()
-            .is_some_and(|key| !key.starts_with("row-"))
-    );
+    assert!(ui
+        .presented_focus_key()
+        .is_some_and(|key| !key.starts_with("row-")));
 }
 
 #[test]
@@ -1596,10 +1839,9 @@ fn keyboard_selection_and_insert_mode_do_not_run_normal_commands() {
         },
     });
     ui.frame(0.);
-    assert!(
-        ui.selected_text()
-            .is_some_and(|text| text.contains("Which build should go to staging?"))
-    );
+    assert!(ui
+        .selected_text()
+        .is_some_and(|text| text.contains("Which build should go to staging?")));
     letter(&mut ui, "x");
     assert!(ui.state.triage.is_empty());
     press(&mut ui, Key::Escape);
@@ -1655,18 +1897,16 @@ fn russian_key_positions_navigate_but_editor_keeps_cyrillic() {
     stroke(&mut ui, "ш", KeyI, false, false);
     stroke(&mut ui, "ы", KeyS, false, false);
     stroke(&mut ui, "ч", KeyX, false, false);
-    assert!(
-        ui.elements()
-            .iter()
-            .any(|e| e.text.as_deref() == Some("ыч"))
-    );
+    assert!(ui
+        .elements()
+        .iter()
+        .any(|e| e.text.as_deref() == Some("ыч")));
     assert!(ui.state.triage.is_empty());
     stroke(&mut ui, "ы", KeyS, true, false);
-    assert!(
-        !ui.elements()
-            .iter()
-            .any(|e| e.text.as_deref() == Some("Preview only — nothing saved or sent."))
-    );
+    assert!(!ui
+        .elements()
+        .iter()
+        .any(|e| e.text.as_deref() == Some("Preview only — nothing saved or sent.")));
 }
 
 #[test]
@@ -1701,11 +1941,10 @@ fn only_exact_command_enter_sends_from_focused_composers() {
         letter(&mut ui, "draft");
         press(&mut ui, Key::Enter);
         letter(&mut ui, "second line");
-        assert!(
-            ui.elements()
-                .iter()
-                .any(|e| e.text.as_deref() == Some("draft\nsecond line"))
-        );
+        assert!(ui
+            .elements()
+            .iter()
+            .any(|e| e.text.as_deref() == Some("draft\nsecond line")));
         assert!(!preview_sent(&ui), "plain Enter is a newline");
 
         for (key, mods) in [
@@ -1777,11 +2016,9 @@ fn rendered_keyboard_help_shows_command_enter_for_send() {
     press(&mut ui, Key::Function(1));
     assert!(ui.find("keys").is_some());
     let elements = ui.elements();
-    assert!(
-        elements
-            .iter()
-            .any(|e| e.text.as_deref() == Some("Send if ready"))
-    );
+    assert!(elements
+        .iter()
+        .any(|e| e.text.as_deref() == Some("Send if ready")));
     assert!(elements.iter().any(|e| e.text.as_deref() == Some("⌘↩")));
     assert!(!elements.iter().any(|e| e.text.as_deref() == Some("s")));
     assert!(!elements.iter().any(|e| {
@@ -1832,7 +2069,9 @@ fn assert_landed(ui: &mut Runtime<State>, what: &str) {
         assert!(!e.exiting, "{what}: {} is still fading out", e.path);
         assert!(!e.moving, "{what}: {} is still moving", e.path);
         // Drawn rects snap to device pixels; only a real distance is motion.
-        let off = (0..4).map(|i| (e.rect[i] - e.target[i]).abs()).fold(0., f32::max);
+        let off = (0..4)
+            .map(|i| (e.rect[i] - e.target[i]).abs())
+            .fold(0., f32::max);
         assert!(off < 0.5, "{what}: {} is {off} pt from its place", e.path);
     }
     let first = shown(ui);
@@ -1842,7 +2081,11 @@ fn assert_landed(ui: &mut Runtime<State>, what: &str) {
     for (a, b) in first.iter().zip(&settled) {
         assert_eq!(a, b, "{what}: the first frame is not the settled frame");
     }
-    assert_eq!(first.len(), settled.len(), "{what}: elements changed after the first frame");
+    assert_eq!(
+        first.len(),
+        settled.len(),
+        "{what}: elements changed after the first frame"
+    );
 }
 
 #[test]
@@ -1851,7 +2094,11 @@ fn cross_tab_jumps_land_on_the_first_frame_like_the_tab_control() {
     let modes = [
         (Activate::Pointer, Activate::Pointer, Activate::Pointer),
         (Activate::Return, Activate::Return, Activate::Return),
-        (Activate::Return, Activate::Shortcut("p"), Activate::Shortcut("l")),
+        (
+            Activate::Return,
+            Activate::Shortcut("p"),
+            Activate::Shortcut("l"),
+        ),
     ];
     for (width, (how, visit, open)) in [560., 1080.]
         .into_iter()

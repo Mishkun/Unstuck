@@ -85,12 +85,17 @@ pub(crate) fn header(s: &State, compact: bool) -> Option<El> {
     let project = selected_project(p)?;
     let mut header = row().key("projects-context").min_w(0.).center_y();
     if compact {
+        let back = if s.has_session_history_origin() {
+            "Back to inbox card"
+        } else {
+            "Back to all projects"
+        };
         header = header.h(36.).min_h(36.).pl(8.).pr(CONTENT_INSET).child(
             row()
                 .key("projects-back")
                 .role("button")
-                .label("Back to all projects")
-                .help("Back to all projects (h or Esc)")
+                .label(back)
+                .help(format!("{back} (h or Esc)"))
                 .size(22., 28.)
                 .center()
                 .radius(6.)
@@ -793,6 +798,7 @@ fn session_row(p: &Projects, session: &Session, captain: bool, main: bool) -> El
     let id = session.id.clone();
     let key = keyboard::session_key(&id);
     let selected = keyboard::recipient(p).is_some_and(|s| s.id == id);
+    let expanded = p.history.expanded(&id);
     let mut title = row().h(20.).center_y().grow(1.).min_w(0.).gap(8.);
     if captain {
         title = title.child(
@@ -836,13 +842,49 @@ fn session_row(p: &Projects, session: &Session, captain: bool, main: bool) -> El
             .key(format!("{key}-state"))
             .child(fact(&session.status, 20., state_tone(&session.status))),
     );
+    let disclosure_key = session_history::disclosure_key(&id);
+    let disclosure = row()
+        .key(disclosure_key.clone())
+        .size(24., 20.)
+        .center()
+        .role("button")
+        .label(format!(
+            "{} history for {}",
+            if expanded { "Hide" } else { "Show" },
+            session.name()
+        ))
+        .help("Toggle session history")
+        .expanded(expanded)
+        .focusable(true)
+        .press_on_return()
+        .radius(5.)
+        .hover_fill(paint(SEGMENT))
+        .focus_ring(2., 0., paint(ACCENT))
+        .child(stroke(
+            if expanded {
+                CHEVRON_DOWN
+            } else {
+                CHEVRON_RIGHT
+            },
+            SECONDARY,
+        ))
+        .on_press({
+            let id = id.clone();
+            move |s: &mut State, tx: &mut rune::Tx| {
+                session_history::toggle(s, &id);
+                tx.focus_when_shown(disclosure_key.clone(), tx.by_keys());
+                crate::ui::sidekick::reconcile(s, tx);
+            }
+        });
     let first = row()
         .h(20.)
         .center_y()
         .gap(MARK)
         .child(mark(state_mark(&session.status, 10.), 20.))
         .child(title)
-        .child(trailing);
+        .child(trailing)
+        .child(disclosure);
+    let external_key = key.clone();
     let mut item = selection(selected)
         .key(key.clone())
         .px(FRAME_INSET)
@@ -854,7 +896,8 @@ fn session_row(p: &Projects, session: &Session, captain: bool, main: bool) -> El
             if main { "Main · " } else { "" },
             session.name(),
             session.status,
-            host.as_deref().map_or_else(String::new, |host| format!(" · {host}"))
+            host.as_deref()
+                .map_or_else(String::new, |host| format!(" · {host}"))
         ))
         .help(if keyboard::local_session(session) {
             "Enter to open session externally"
@@ -874,8 +917,10 @@ fn session_row(p: &Projects, session: &Session, captain: bool, main: bool) -> El
             s.projects.reader = true;
             keyboard::focus(s, key.clone(), tx);
         })
-        .on_key(|s: &mut State, event, tx| {
-            enter(event) && keyboard::keyboard(s, "open-external", tx)
+        .on_key(move |s: &mut State, event, tx| {
+            tx.focused() == Some(external_key.as_str())
+                && enter(event)
+                && keyboard::keyboard(s, "open-external", tx)
         })
         .on_double_press(move |s: &mut State| {
             if keyboard::open_target(s).is_some_and(|session| session.id == id) {
@@ -892,7 +937,14 @@ fn session_row(p: &Projects, session: &Session, captain: bool, main: bool) -> El
                 .help(&goal.objective),
         );
     }
-    item
+    let mut section = col()
+        .key(format!("project-session-section-{}", session.id))
+        .min_w(0.)
+        .child(item);
+    if let Some(history) = session_history::view(p, &session.id) {
+        section = section.child(history);
+    }
+    section
 }
 
 fn overview(context: &work::WorkContext) -> El {

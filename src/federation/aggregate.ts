@@ -12,7 +12,7 @@ export type InboxSource = {
   discover: () => Promise<Connection>
   close?: () => Promise<void>
 }
-type Kind = "message" | "thread" | "session" | "native" | "reply" | "step"
+type Kind = "message" | "thread" | "session" | "native" | "reply" | "step" | "history"
 export const identity = (host: string, kind: Kind, id: string) => JSON.stringify([host, kind, id])
 export function parseIdentity(value: string, kind: Kind) {
   let parts: unknown
@@ -22,7 +22,7 @@ export function parseIdentity(value: string, kind: Kind) {
   return { host: parts[0] as string, id: parts[2] as string }
 }
 type TriageState = Awaited<ReturnType<Connection["triageState"]>>[number]
-export type InboxAPI = Omit<Connection, "client" | "service" | "directory">
+export type InboxAPI = Omit<Connection, "client" | "service" | "directory" | "sessionHistoryInbox" | "sessionHistoryNative">
 export type SourceSnapshot = { sourceID: string; messages: Row[]; triage: TriageState[] }
 const bounded = <T>(run: () => Promise<T>, timeout: number) =>
   Effect.runPromise(Effect.tryPromise({try: run, catch: e => e}).pipe(Effect.timeout(timeout)))

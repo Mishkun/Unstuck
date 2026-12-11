@@ -18,6 +18,7 @@ import { ChecklistChanged } from "../checklist/schema"
 import { QuestionBundleRejected } from "../forms/bundle"
 import { nativeProjectFiles } from "../projects/native"
 import { nativeSettlementTools, projectSettlement, settlementApply, settlementAsk } from "../projects/settlement"
+import { sessionHistoryInbox, SessionHistoryTooLarge } from "../inbox/session-history"
 
 export default Plugin.define({
   id: "opencode-async-inbox",
@@ -67,6 +68,12 @@ export default Plugin.define({
       update: ({sessionID, messageID, ...patch}) => call(() => inbox.update(sessionID, messageID, patch)),
       list: input => call(() => inbox.list(input)),
       history: ({threadID, limit, cursor}) => call(() => inbox.history(threadID, limit, cursor)),
+      sessionHistoryInbox: ({sessionID}, context) =>
+        boundary.effect(signal => sessionHistoryInbox(inbox.store, sessionID, signal)).pipe(
+          Effect.catch(error => error instanceof SessionHistoryTooLarge
+            ? Effect.fail(context.error("history_too_large", error.message, {}))
+            : Effect.die(error)),
+        ),
       getDraft: ({messageID}) => call(async () => ({draft: await replies.draft(messageID, author)})),
       saveDraft: ({messageID, draft}) => call(async () => { await replies.save(messageID, author, draft); return {} }),
       saveImageDraft: ({messageID, draft}) => call(async () => { await replies.save(messageID, author, draft); return {} }),

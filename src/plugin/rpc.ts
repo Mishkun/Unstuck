@@ -6,6 +6,7 @@ import { checklistTarget, checklistStepUpdate, checklistView, checklistSend } fr
 import { MAX_NATIVE_ITEMS, MAX_READ_ITEMS } from "../unread/service"
 import { IMAGE_CAPABILITIES, imageMetadataSchema, imagesSchema } from "../replies/images"
 import { bundleSend, bundleTarget, bundleView } from "../forms/bundle"
+import { sessionHistoryInboxOutput } from "../inbox/session-history"
 
 const text = z.string().min(1)
 const priority = z.enum(priorities)
@@ -91,6 +92,10 @@ export const InboxRpc = Rpc.define({
     update: { input: updateInput.extend({ sessionID: text }), output: message },
     list: { input: z.strictObject({ ...paging, project: text.optional(), priority: priority.optional(), disposition: z.enum([...dispositions,"all"]).optional() }), output: page },
     history: { input: historyInput, output: historyPage },
+    sessionHistoryInbox: {
+      input: z.strictObject({ sessionID: text }), output: sessionHistoryInboxOutput,
+      errors: { history_too_large: z.strictObject({}) },
+    },
     getDraft: {input: target, output: z.object({draft:draft.nullable()})},
     saveDraft: {input: target.extend({draft}), output: z.object({})},
     // Distinct methods fail closed on old hosts instead of stripping images.

@@ -67,7 +67,9 @@ pub(super) fn sessions(detail: &Detail) -> impl Iterator<Item = &Session> {
 }
 
 pub(super) fn default_session(detail: &Detail) -> Option<&Session> {
-    if detail.local_only && let Some(local) = sessions(detail).find(|session| local_session(session)) {
+    if detail.local_only
+        && let Some(local) = sessions(detail).find(|session| local_session(session))
+    {
         return Some(local);
     }
     sessions(detail).next()
@@ -144,6 +146,7 @@ pub(super) fn select_session(s: &mut State, id: &str) {
         session_actions::clear_editor_focus(&mut s.projects);
     }
     s.projects.reader = true;
+    s.projects.history.cancel_target();
     s.projects.tab = Tab::Sessions;
     s.projects.captain_followup = None;
     s.projects.cursor = Some(session_key(id));
@@ -370,10 +373,14 @@ pub fn keyboard(s: &mut State, input: &str, tx: &mut Tx) -> bool {
         return true;
     }
     if input == "h" {
+        if s.return_from_session_history(tx) {
+            return true;
+        }
         if !s.projects.reader {
             return false;
         }
         s.projects.reader = false;
+        s.projects.history.clear();
         s.projects.captain_followup = None;
         let keys = items(s);
         let key = s
@@ -403,6 +410,7 @@ pub fn keyboard(s: &mut State, input: &str, tx: &mut Tx) -> bool {
         };
         if s.projects.tab != next {
             session_actions::clear_editor_focus(&mut s.projects);
+            s.projects.history.clear();
             s.projects.tab = next;
         }
         focus_reader(s, tx);
@@ -447,7 +455,13 @@ pub fn keyboard(s: &mut State, input: &str, tx: &mut Tx) -> bool {
         return true;
     }
     if s.projects.tab == Tab::Sessions {
-        return false;
+        if let Some(id) = recipient(&s.projects).map(|session| session.id.clone())
+            && !tx.key_repeat()
+        {
+            session_history::toggle(s, &id);
+            focus(s, session_key(&id), tx);
+        }
+        return true;
     }
     if let Some(key) = at.or_else(|| keys.first().cloned()) {
         match key.as_str() {
@@ -544,6 +558,9 @@ pub fn key_hints(s: &State) -> Vec<(&'static str, &'static str)> {
     } else {
         hints.extend([("h / Esc", "Back"), ("t", "Tasks"), ("m", "Sessions")]);
         if s.projects.tab == Tab::Sessions {
+            if recipient(&s.projects).is_some() {
+                hints.push(("l", "Toggle session history"));
+            }
             if session_actions::composer_available(s) {
                 hints.extend([("i", "Write to selected session"), ("⌘↩", "Send follow-up")]);
             }
