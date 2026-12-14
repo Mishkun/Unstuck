@@ -479,29 +479,41 @@ impl State {
                 .into_values()
                 .filter(|r| self.matches_queue_filters(r, hidden)),
         );
-        // Keep each project together within its urgency class. Its newest
-        // visible item sets the group's position; filtered rows cannot promote it.
+        // A project keeps its incoming timestamp within each urgency section.
+        // Archive changes membership, never activity. Only visible rows create
+        // groups, so archived-only projects cannot leave empty headings.
         let mut groups = HashMap::new();
         for row in rows {
-            groups
+            let (newest, visible) = groups
                 .entry((priority(row), queue_project(row)))
-                .or_insert_with(Vec::new)
-                .push(row);
+                .or_insert_with(|| (None, Vec::new()));
+            *newest = (*newest).max(row["createdAt"].as_i64());
+            visible.push(row);
+        }
+        if !hidden {
+            for row in &self.rows {
+                if self
+                    .hidden_state(row)
+                    .is_some_and(|state| state["until"].is_null())
+                    && !self.parked_project_row(row)
+                    && let Some((newest, _)) = groups.get_mut(&(priority(row), queue_project(row)))
+                {
+                    *newest = (*newest).max(row["createdAt"].as_i64());
+                }
+            }
         }
         let mut groups: Vec<_> = groups.into_iter().collect();
-        for (_, group) in &mut groups {
+        for (_, (_, group)) in &mut groups {
             group.sort_by_key(|r| (std::cmp::Reverse(r["createdAt"].as_i64()), field(r, "id")));
         }
-        groups.sort_by(|((a, project_a), rows_a), ((b, project_b), rows_b)| {
-            a.cmp(b)
-                .then_with(|| {
-                    rows_b[0]["createdAt"]
-                        .as_i64()
-                        .cmp(&rows_a[0]["createdAt"].as_i64())
-                })
-                .then_with(|| project_a.cmp(project_b))
-        });
-        groups.into_iter().flat_map(|(_, rows)| rows).collect()
+        groups.sort_by(
+            |((a, project_a), (time_a, _)), ((b, project_b), (time_b, _))| {
+                a.cmp(b)
+                    .then_with(|| time_b.cmp(time_a))
+                    .then_with(|| project_a.cmp(project_b))
+            },
+        );
+        groups.into_iter().flat_map(|(_, (_, rows))| rows).collect()
     }
     fn load_selection(&mut self, cache: Option<cache::PrivateCache>) {
         self.restore_selection = cache.as_ref().and_then(|cache| cache.load());

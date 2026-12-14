@@ -1068,3 +1068,142 @@ fn selection_cache_fallback_obeys_filters_and_only_marks_read_after_explicit_ope
         }
     }
 }
+
+#[test]
+fn archived_arrival_anchors_project_across_refresh() {
+    let post = |id, name, at| {
+        let mut row = message(id, name, "info", at);
+        row["messageID"] = json!(id);
+        row
+    };
+    let mut rows = vec![
+        post("a12", "A", 12),
+        post("b11", "B", 11),
+        post("a09", "A", 9),
+    ];
+    let mut s = State {
+        demo: true,
+        ..Default::default()
+    };
+    s.snapshot(json!({"messages":rows}));
+    s.select("a12".into());
+    s.archive_selected();
+    assert_eq!(ids(&s), ["a09", "b11"]);
+    let archived = json!([{"id":"a12","revision":1,"until":null,"updatedAt":20}]);
+    rows.reverse();
+    s.snapshot(json!({"messages":rows,"triage":archived}));
+    assert_eq!(ids(&s), ["a09", "b11"]);
+    assert_eq!(s.selected.as_deref(), Some("a09"));
+    rows.push(post("b13", "B", 13));
+    s.snapshot(json!({"messages":rows,"triage":archived}));
+    assert_eq!(ids(&s), ["b13", "b11", "a09"]);
+    assert_eq!(s.selected.as_deref(), Some("a09"));
+    s.archive_selected();
+    assert_eq!(s.selected.as_deref(), Some("b11"));
+}
+
+#[test]
+fn archived_activity_is_source_scoped_and_ties_are_stable() {
+    let mut s = State {
+        rows: vec![
+            message("old", "A", "info", 1),
+            message("other", "B", "info", 3),
+            message("remote", "A", "info", 2),
+            message("archived", "A", "info", 3),
+        ],
+        ..Default::default()
+    };
+    for row in &mut s.rows[2..] {
+        row["sourceID"] = json!("remote");
+    }
+    s.triage
+        .insert("archived".into(), json!({"revision":1,"until":null}));
+    assert_eq!(ids(&s), ["other", "remote", "old"]);
+    s.rows.reverse();
+    assert_eq!(ids(&s), ["other", "remote", "old"]);
+    s.rows[0]["createdAt"] = json!(4);
+    assert_eq!(ids(&s), ["remote", "other", "old"]);
+    s.hidden = true;
+    assert_eq!(ids(&s), ["archived"]);
+}
+
+#[test]
+fn archive_keeps_scrolled_row_slot_and_keyboard_focus_after_reload() {
+    let mut rows: Vec<_> = (0..32)
+        .map(|i| {
+            let id = format!("p{i}");
+            let mut row = fyi(&id, &id, 100 - i);
+            row["projectLabel"] = json!(id);
+            row
+        })
+        .collect();
+    let mut next = fyi("older", "older", 1);
+    next["projectLabel"] = json!("p14");
+    rows.push(next);
+    let mut ui = Runtime::new(
+        State {
+            demo: true,
+            loaded: true,
+            rows: rows.clone(),
+            ..Default::default()
+        },
+        view,
+        (1080., 640.),
+        Env::default(),
+    );
+    ui.frame(0.);
+    let press = |ui: &mut Runtime<State>, key: &str| {
+        ui.key(KeyEvent {
+            key: Key::Text(key.into()),
+            mods: Default::default(),
+        });
+        ui.frame(0.);
+        ui.frame(0.5);
+    };
+    press(&mut ui, "g");
+    for _ in 0..14 {
+        press(&mut ui, "j");
+    }
+    let offset = ui.scroll_offset_f64("queue-scroll").unwrap().1;
+    assert!(offset > 0.);
+    let y = ui.presented("row-p14").unwrap().0[1];
+    press(&mut ui, "x");
+    rows.reverse();
+    ui.update(|s, _| {
+        s.snapshot(json!({"messages":rows,"triage":[{"id":"p14","revision":1,"until":null}]}))
+    });
+    for dt in [0., 0.1, 0.5] {
+        ui.frame(dt);
+        assert_eq!(ui.presented_focus_key(), Some("row-older"));
+        assert!((ui.scroll_offset_f64("queue-scroll").unwrap().1 - offset).abs() < 1.);
+        assert!((ui.presented("row-older").unwrap().0[1] - y).abs() < 1.);
+    }
+}
+
+#[test]
+fn pending_archive_survives_partial_then_authoritative_project_refresh() {
+    let a = r#"["local","message","new"]"#;
+    let b = r#"["local","message","older"]"#;
+    let c = r#"["remote","message","other"]"#;
+    let mut other = fyi(c, "c", 11);
+    other["projectLabel"] = json!("Beta");
+    let local = vec![fyi(a, "a", 12), fyi(b, "b", 9)];
+    let (backend, _requests, _responses) = Backend::test_channels();
+    let mut s = State {
+        backend: Some(backend),
+        ..Default::default()
+    };
+    s.snapshot(json!({"messages":[local[0],local[1],other]}));
+    s.select(a.into());
+    s.archive_selected();
+    s.apply_live(
+        json!({"sourceID":"local","messages":local,"triage":[]}),
+        true,
+    );
+    assert_eq!(ids(&s), [b, c]);
+    let items = vec![s.pending_triage[a].clone()];
+    s.finish_triage(&items, Ok(Value::Null));
+    s.apply_live(json!({"completeMessageSources":["local","remote"],"messages":[other,local[1],local[0]],"triage":items}),false);
+    assert_eq!(ids(&s), [b, c]);
+    assert_eq!(s.selected.as_deref(), Some(b));
+}
