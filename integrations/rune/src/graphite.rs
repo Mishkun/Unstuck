@@ -83,18 +83,20 @@ fn matrix() -> TextStyle {
 }
 
 // In Bitcount Grid Single (400), a round dot spans 100 of 1000 em units.
-// Its pitch is also 100. Lay out whole dots after the text and controls fit.
+// Skip every second grid position so even at 1x the dots do not merge.
 fn matrix_rule(width: f32, color: Color) -> rune::Shape {
-    const STEP: f32 = MATRIX_SIZE / 10.;
-    const R: f32 = STEP / 2.;
+    const DOT: f32 = MATRIX_SIZE / 10.;
+    const STEP: f32 = 2. * DOT;
+    const R: f32 = DOT / 2.;
     // Baseline 15.5 minus half the 9 pt cap height = 11 pt.
     const Y: f32 = 11.;
-    let count = (width / STEP).floor() as usize;
-    let start = (width - count as f32 * STEP) / 2.;
+    let count = ((width + DOT) / STEP).floor() as usize;
+    // Keep the first edge on a half-point boundary, leaving a clear pixel at 1x.
+    let start = (width + DOT - count as f32 * STEP).floor() / 2.;
     let mut rule = rune::Shape::new();
     for i in 0..count {
         let x = start + i as f32 * STEP;
-        rule = rule.rounded_rect([x, Y - R, STEP, STEP], R, color);
+        rule = rule.rounded_rect([x, Y - R, DOT, DOT], R, color);
     }
     rule
 }
@@ -307,11 +309,12 @@ pub fn glow(control: El, animate: bool) -> El {
 fn bitcount_sections_draw_only_whole_dots() {
     fn scene(_: &(), _: &mut rune::Cx<()>) -> El {
         let mut row = rune::row();
-        for (i, width) in [1.4, 1.5, 2.9, 3.].into_iter().enumerate() {
+        for (i, width) in [1.4, 1.5, 4.4, 4.5].into_iter().enumerate() {
             row = row.child(
                 rune::el()
                     .key(format!("rule-{i}"))
                     .size(6., 24.)
+                    .pixel_snap(false)
                     .shape(matrix_rule(width, Color::WHITE)),
             );
         }
@@ -333,4 +336,33 @@ fn bitcount_sections_draw_only_whole_dots() {
     assert!(ink[1] > 0);
     assert!((ink[2] - ink[1]).abs() < ink[1] / 8);
     assert!((ink[3] - 2 * ink[1]).abs() < ink[1] / 8);
+}
+
+#[test]
+fn bitcount_sections_leave_visible_gaps_on_both_scales() {
+    fn scene(_: &(), _: &mut rune::Cx<()>) -> El {
+        rune::el()
+            .key("dots")
+            .size(18., 24.)
+            .pixel_snap(false)
+            .shape(matrix_rule(18., Color::WHITE))
+    }
+    for scale in [1, 2] {
+        let mut ui =
+            rune::Runtime::new((), scene, (100., 50.), rune::Env::new(false, scale as f32));
+        ui.frame(0.);
+        let pixels = ui.capture_subtree_pixels("dots").unwrap();
+        let (width, _, rgba) = pixels.to_rgba().unwrap();
+        let columns: Vec<_> = (0..width as usize)
+            .map(|x| {
+                rgba.chunks_exact(width as usize * 4)
+                    .any(|line| line[4 * x + 3] != 0)
+            })
+            .collect();
+        let runs: Vec<_> = columns
+            .split(|&ink| !ink)
+            .filter(|r| !r.is_empty())
+            .collect();
+        assert_eq!(runs.len(), 6, "merged dots at {scale}x");
+    }
 }
