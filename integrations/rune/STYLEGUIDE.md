@@ -51,11 +51,13 @@ A filled button has no border; its label has at least 4.5:1 contrast in both the
 
 ## Icons and labels
 
+**No rounded corners in icons.** Draw straight segments with sharp miter joins and flat butt caps. Check the rendered silhouette at 1× and 2×: the default stroke can round or bevel corners even on a straight path. Focus rings follow the control, not the glyph.
+
 Use an icon for a familiar utility or a repeated type. Give it one meaning everywhere. Keep words where the user must distinguish consequences: **Send** vs **Finish checklist**, sender **Waiting** vs **Idle**, and **In inbox** vs **Archived**. The tab, section, and row should not all repeat the same noun.
 
 | Family | Rule |
 |---|---|
-| Actions | Draw outlines on a 16 pt square with roughly 1 pt clear around the ink, 1.5 pt strokes and rounded ends. Use a paperclip for attach, pencil for annotate/edit, tray with lid for archive, clock for snooze, outward arrow for open. Keep a ≥28 pt hit target even when the ink is small. Every icon button has a name, hover help and keyboard focus. |
+| Actions | Draw outlines on a 16 pt square with roughly 1 pt clear around the ink, 1.5 pt strokes and flat ends. Use a paperclip for attach, pencil for annotate/edit, tray with lid for archive, clock for snooze, outward arrow for open. Keep a ≥28 pt hit target even when the ink is small. Every icon button has a name, hover help and keyboard focus. |
 | Message types and hosts | Use a diamond for a decision, bubble for a question, list for a checklist, eye for a review, and page for an update. A bubble inside capture corners marks a session's final message that Inbox published for the session (ask or update); its reader label is **Captured**. A monitor is a local host; server bays are remote. Use a 14 pt metadata slot and 1.25 pt strokes. Align marks to the vertical center of their text line; do not align their upper edges to it. Keep the remote name visible. |
 | Identity | A session is an identity, not an action or a status. Its only filled pattern is a stable mirrored 5×5 mosaic: 2 pt cells, no gutters, 10 pt ink centered in the same 14 pt slot as the host. Queue and reader use the same mark. Never derive it from a session’s name or colour. |
 | State and emphasis | Use secondary text colour for utilities, muted for metadata, amber for blocking, indigo for focus, green for working or done, red for an error. Fill is useful for identity and state; it is not decoration. Pair a state colour with distinct geometry or a word. Avoid multicolour emoji and mixes of heavy font glyphs and thin outlines for the same action. |

@@ -145,3 +145,43 @@ fn command_three_preserves_drafts_and_respects_the_help_dialog() {
     assert_eq!(ui.presented_focus_key(), Some("reply-release"));
     assert!(ui.elements().iter().any(|e| e.text.as_deref() == Some("3")));
 }
+
+#[test]
+fn workspace_icons_keep_square_ink_corners_and_flat_ends() {
+    let mut s = State::default();
+    fixture(&mut s);
+    let mut ui = Runtime::new(s, view, (1080., 760.), Env::new(false, 2.));
+    ui.frame(0.);
+    let mut missing = vec![];
+    for (key, y) in [
+        ("inbox-tab", 27usize),
+        ("projects-tab", 4),
+        ("sessions-tab", 4),
+    ] {
+        if key == "inbox-tab" {
+            press(&mut ui, Key::Text("2".into()), true);
+        } else if key == "projects-tab" {
+            press(&mut ui, Key::Text("1".into()), true);
+        }
+        let pixels = ui.capture_subtree_pixels(key).unwrap();
+        let (width, height, rgba) = pixels.to_rgba().unwrap();
+        let left = (width as usize - 32) / 2;
+        let top = (height as usize - 32) / 2;
+        let alpha = |x: usize, y: usize| rgba[((top + y) * width as usize + left + x) * 4 + 3];
+        // At Retina scale the corner reaches the same column as the vertical edge.
+        assert_eq!(alpha(0, y), 0);
+        let corner = alpha(2, y);
+        if corner < 210 {
+            missing.push((key, corner));
+        }
+        if key == "sessions-tab" {
+            // The rear bubble starts at x=12; a round cap spills to its left.
+            assert!(alpha(23, 12) < 15);
+            assert!(alpha(24, 12) > 210);
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "rounded or clipped corners: {missing:?}"
+    );
+}

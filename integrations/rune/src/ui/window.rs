@@ -43,7 +43,16 @@ fn workspace_tab(s: &State, index: u8, key: &str, name: &str, path: &str) -> El 
         3 => s.show_sessions,
         _ => !s.show_projects && !s.show_sessions,
     };
-    let face = glyph(path, if selected { BLUE } else { g::SECONDARY });
+    // Rune's plain stroke bevels non-round joins. Specify both ends and joins.
+    let style = rune::StrokeStyle::new()
+        .with_cap(rune::LineCap::Butt)
+        .with_join(rune::LineJoin::Miter);
+    let face = el().size(16., 16.).shape(Shape::new().stroke_svg_styled(
+        path,
+        1.5,
+        &style,
+        paint(if selected { BLUE } else { g::SECONDARY }),
+    ));
     control_shape(key, name, selected, face)
         .w(36.)
         .px(0.)
@@ -199,15 +208,15 @@ fn toolbar(s: &State, width: f32, compact: bool) -> El {
             .center_y()
             .child(workspace_tab(
                 s, 1, "inbox-tab", "Inbox",
-                "M1.5 9 4 3h8l2.5 6v4h-13ZM1.5 9h4l1 2h3l1-2h4",
+                "M1.75 8.75 4.25 2.75H11.75L14.25 8.75V13.25H1.75ZM1.75 8.75H5.5L6.5 10.75H9.5L10.5 8.75H14.25",
             ))
             .child(workspace_tab(
                 s, 2, "projects-tab", "Projects",
-                "M1.5 4Q1.5 2.5 3 2.5h3l2 2h5q1.5 0 1.5 1.5v6q0 1.5-1.5 1.5H3q-1.5 0-1.5-1.5Z",
+                "M1.75 2.75H6L8 4.75H14.25V13.25H1.75Z",
             ))
             .child(workspace_tab(
                 s, 3, "sessions-tab", "Sessions",
-                "M3 2h6q1.5 0 1.5 1.5v4Q10.5 9 9 9H5l-3.5 2V3.5Q1.5 2 3 2ZM13 6q1.5 0 1.5 1.5v7L11 12.5H7q-1.5 0-1.5-1.5",
+                "M1.75 2.75H10.25V8.75H5.25L1.75 10.75ZM12 6.25H14.25V14L10.75 12H6.25V10.5",
             ));
         // Leave only the native traffic lights to the left of the tabs.
         tabs = tabs
