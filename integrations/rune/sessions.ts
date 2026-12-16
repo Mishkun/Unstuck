@@ -5,7 +5,7 @@ import { identity } from "../../src/federation/aggregate"
 import type { configuredInbox } from "../../src/federation/configured"
 
 type Inbox = Awaited<ReturnType<typeof configuredInbox>>
-type Row = { id: string; title: string; updatedAt: number }
+type Row = { agent?: string; id: string; title: string; updatedAt: number }
 type Admission = { status: "admitted"; inputID: string }
 const nativeID = /^ses_[A-Za-z0-9]+$/
 export class SessionTargetError extends Error {}
@@ -36,7 +36,7 @@ function readHost(inbox: Inbox, host: string) {
         const id = identity(host, "session", session.id)
         const previous = rows.get(id)
         if (!previous || previous.updatedAt < updatedAt)
-          rows.set(id, { id, title: session.title?.trim() || session.id, updatedAt })
+          rows.set(id, { id, ...(session.agent?.trim() ? { agent: session.agent.trim() } : {}), title: session.title?.trim() || session.id, updatedAt })
       }
       cursor = page.cursor.next ?? undefined
       if (cursor && seen.has(cursor)) throw Error("Repeated session cursor")

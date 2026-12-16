@@ -164,6 +164,7 @@ impl State {
             return;
         }
         tx.instant();
+        self.sessions.reader = false;
         self.sessions.settled = settled;
         self.sessions.selected = None;
         self.reconcile_sessions(false);
@@ -315,6 +316,12 @@ pub(super) fn key(
     if event.mods.cmd || event.mods.ctrl || event.mods.alt {
         return false;
     }
+    if input == "X" {
+        if !tx.key_repeat() {
+            s.set_sessions_filter(!s.sessions.settled, tx);
+        }
+        return true;
+    }
     if input == "h" || event.key == Key::Escape {
         s.sessions.reader = false;
         if let Some(id) = selected {
@@ -349,12 +356,9 @@ pub(super) fn key(
     }
     match input {
         "j" | "k" => {
-            let ids: Vec<_> = s
-                .sessions
-                .rows
-                .iter()
-                .map(|r| field(r, "id"))
-                .filter(|id| s.session_settled(id) == s.sessions.settled)
+            let ids: Vec<_> = list::groups(s).0.into_iter()
+                .flat_map(|(_, rows)| rows)
+                .map(|index| field(&s.sessions.rows[index], "id"))
                 .collect();
             if ids.is_empty() {
                 return true;
@@ -561,11 +565,12 @@ pub fn fixture_all_sessions(s: &mut State) {
     .into_iter()
     .enumerate()
     {
+        let agent = ["Project", "Fleeting", "Project", "Fleeting", "Area", "Area"][index];
         let raw = if index == 2 { 0 } else { index };
         let id = json!([host, "session", format!("ses_Demo{raw}")]).to_string();
         s.sessions
             .rows
-            .push(json!({"id":id,"title":title,"updatedAt":now-minutes*60_000}));
+            .push(json!({"id":id,"agent":agent,"title":title,"updatedAt":now-minutes*60_000}));
     }
     s.reconcile_sessions(false);
     let id = s.sessions.selected.as_ref().unwrap();

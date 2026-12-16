@@ -118,7 +118,7 @@ pub(super) fn screen_hints(s: &State, compact: bool) -> Vec<Hint> {
         ];
     }
     if s.show_sessions {
-        let mut hints = vec![("j/k", "Move"), ("l", "Open session")];
+        let mut hints = vec![("j/k", "Move"), ("l", "Open session"), ("X", "Toggle settled")];
         if !compact || s.sessions.reader {
             hints.extend([("i", "Write to session"), ("h / Esc", "Back to list")]);
         }

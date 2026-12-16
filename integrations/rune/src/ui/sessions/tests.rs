@@ -287,3 +287,31 @@ fn disconnected_host_never_falls_through_to_identically_named_local_session() {
     s.receive_sessions(3, Ok(data()));
     assert_eq!(s.sessions.selected.as_deref(), Some(HOME));
 }
+
+#[test]
+fn sessions_group_order_matches_navigation_and_archive_footer() {
+    let mut s = State::default();
+    fixture_all_sessions(&mut s);
+    let mut rt = Runtime::new(s, ui::view, (1080., 760.), Env::default());
+    rt.frame(0.);
+    assert!(rt.find("sessions-filters").is_none());
+    let rect = |rt: &Runtime<State>, key: &str| rt.presented(key).unwrap().0;
+    let first = rect(&rt, "sessions-agent-Project");
+    let second = rect(&rt, "sessions-agent-Fleeting");
+    assert!(first[1] < second[1]);
+    let list = rect(&rt, "sessions-list");
+    let [x,y,w,h] = rect(&rt, "sessions-archive");
+    assert!(y >= list[1]+list[3]-1.);
+    rt.key(KeyEvent { key: Key::Text("j".into()), mods: Mods::default() });
+    rt.frame(0.);
+    assert_eq!(rt.state.sessions.selected.as_deref(), Some(field(&rt.state.sessions.rows[2], "id")));
+    rt.pointer_down(x+w/2.,y+h/2.);
+    rt.pointer_up(x+w/2.,y+h/2.);
+    rt.frame(0.);
+    assert!(rt.state.sessions.settled);
+    assert!(rt.find("sessions-archive-heading").is_some());
+    rt.key(KeyEvent { key: Key::Text("X".into()), mods: Mods { shift: true, ..Default::default() } });
+    rt.frame(0.);
+    assert!(!rt.state.sessions.settled);
+    assert_eq!(rt.state.sessions.selected.as_deref(), Some(field(&rt.state.sessions.rows[2], "id")));
+}

@@ -6,44 +6,81 @@ use std::rc::Rc;
 
 const ROW_HEIGHT: f32 = 52.;
 
-fn filter(settled: bool, selected: bool, count: usize) -> El {
-    let (key, title) = if settled {
-        ("sessions-filter-settled", "Settled")
-    } else {
-        ("sessions-filter-active", "Active")
-    };
+enum Entry {
+    Heading(String, usize),
+    Session(usize),
+}
+
+impl Entry {
+    fn key(&self, s: &State) -> String {
+        match self {
+            Self::Heading(agent, _) => format!("sessions-agent-{agent}"),
+            Self::Session(index) => row_key(field(&s.sessions.rows[*index], "id")),
+        }
+    }
+}
+
+// Input is recent-first. The first visible session determines each group's rank.
+pub(super) fn groups(s: &State) -> (Vec<(&str, Vec<usize>)>, usize) {
+    let mut groups: Vec<(&str, Vec<usize>)> = Vec::new();
+    let mut positions = std::collections::HashMap::new();
+    let mut settled = 0;
+    for (index, item) in s.sessions.rows.iter().enumerate() {
+        let id = field(item, "id");
+        if id.is_empty() {
+            continue;
+        }
+        let archived = s.session_settled(id);
+        settled += usize::from(archived);
+        if archived != s.sessions.settled {
+            continue;
+        }
+        let agent = match field(item, "agent").trim() {
+            "" => "Unknown",
+            name => name,
+        };
+        let pos = *positions.entry(agent).or_insert_with(|| {
+            groups.push((agent, Vec::new()));
+            groups.len() - 1
+        });
+        groups[pos].1.push(index);
+    }
+    (groups, settled)
+}
+
+fn footer(archive: bool, count: usize) -> El {
+    let title = if archive { "Back to sessions" } else { "Settled" };
+    let label = if archive { title.to_owned() } else { format!("{title}, {count}") };
     row()
-        .key(key)
-        .role("tab")
-        .label(format!("{title}, {count}"))
-        .checked(selected)
-        .focusable(true)
-        .focus_selected(selected)
-        .press_on_return()
-        .grow(1.)
-        .min_w(0.)
-        .h(28.)
-        .gap(6.)
-        .center()
-        .radius(4.)
-        .fill(paint(if selected { g::SEGMENT } else { g::CLEAR }))
-        .border(1., paint(if selected { g::LINE } else { g::CLEAR }))
-        .hover_fill(paint(g::SELECTED))
-        .focus_light()
-        .child(
-            text(title)
-                .font(TextStyle::new(12.5, 500.))
-                .color(paint(if selected { g::ACCENT } else { g::SECONDARY })),
-        )
-        .child(mono(
-            count.to_string(),
-            11.,
-            if selected { g::TITLE } else { g::META },
-        ))
-        .on_press(move |s: &mut State, tx: &mut Tx| {
-            tx.instant();
-            s.set_sessions_filter(settled, tx);
-        })
+        .key("sessions-footer")
+        .instant_changes()
+        .px(8.)
+        .h(48.)
+        .border_sides([1., 0., 0., 0.], paint(g::HAIR))
+        .center_y()
+        .child(row()
+            .key("sessions-archive")
+            .role("button")
+            .label(&label)
+            .help(format!("{label} (Shift-X)"))
+            .focusable(true)
+            .press_on_return()
+            .h(28.)
+            .px(8.)
+            .center()
+            .gap(6.)
+            .radius(4.)
+            .fill(paint(if archive { g::SEGMENT } else { g::CLEAR }))
+            .hover_fill(paint(g::SELECTED))
+            .press_fill(paint(g::SEGMENT))
+            .focus_light()
+            .child(text(title).font(TextStyle::new(12.5, 500.))
+                .color(paint(if archive { g::ACCENT } else { g::BODY })))
+            .children((!archive).then(|| mono(count.to_string(), 11., g::META)))
+            .child(mono("X", 11., g::META))
+            .on_press(|s: &mut State, tx: &mut Tx| {
+                s.set_sessions_filter(!s.sessions.settled, tx);
+            }))
 }
 
 fn row_key(id: &str) -> String {
@@ -117,30 +154,12 @@ fn session_row(s: &State, item: &Value, compact: bool, now: i64) -> El {
 
 pub(crate) fn sidebar(s: &State, compact: bool, _cx: &Cx<State>) -> El {
     let sessions = &s.sessions;
-    let mut counts = [0usize; 2];
+    let (groups, settled) = groups(s);
     let mut visible = Vec::new();
-    for (index, item) in sessions.rows.iter().enumerate() {
-        let id = field(item, "id");
-        if id.is_empty() {
-            continue;
-        }
-        let settled = s.session_settled(id);
-        counts[usize::from(settled)] += 1;
-        if settled == sessions.settled {
-            visible.push(index);
-        }
+    for (agent, rows) in groups {
+        visible.push(Entry::Heading(agent.to_owned(), rows.len()));
+        visible.extend(rows.into_iter().map(Entry::Session));
     }
-
-    let filters = row()
-        .key("sessions-filters")
-        .role("tablist")
-        .label("Session status")
-        .focus_group()
-        .px(8.)
-        .py(8.)
-        .gap(4.)
-        .child(filter(false, !sessions.settled, counts[0]))
-        .child(filter(true, sessions.settled, counts[1]));
 
     let failed = !sessions.error.is_empty();
     let offline = !sessions.unavailable.is_empty();
@@ -161,22 +180,33 @@ pub(crate) fn sidebar(s: &State, compact: bool, _cx: &Cx<State>) -> El {
             .padding(8.)
             .wrap()
     } else {
-        // Keep the service's recent-first order. Only mounted rows need text and mosaics.
+        // Group headings and sessions share a single virtual scroll viewport.
         let indices = Rc::new(visible);
         let keys = indices.clone();
         let now = s.now().timestamp_millis();
         col()
             .key("sessions-rows")
             .role("listbox")
-            .label("Sessions, most recent first")
+            .label("Sessions by primary agent")
             .focus_group()
             .w_full()
             .growth(GrowthSpec::default())
             .virtual_rows(
                 indices.len(),
                 ROW_HEIGHT,
-                move |s: &State, i| row_key(field(&s.sessions.rows[keys[i]], "id")).into(),
-                move |s: &State, i| session_row(s, &s.sessions.rows[indices[i]], compact, now),
+                move |s: &State, i| keys[i].key(s).into(),
+                move |s: &State, i| match &indices[i] {
+                    Entry::Session(index) => session_row(s, &s.sessions.rows[*index], compact, now),
+                    Entry::Heading(agent, count) => row()
+                        .key(indices[i].key(s))
+                        .role("heading")
+                        .label(format!("{agent}, {count}"))
+                        .h(ROW_HEIGHT)
+                        .w_full()
+                        .px(8.)
+                        .center_y()
+                        .child(g::section(agent, *count, g::SECONDARY, 0, None).grow(1.).min_w(0.)),
+                },
             )
     };
 
@@ -196,7 +226,10 @@ pub(crate) fn sidebar(s: &State, compact: bool, _cx: &Cx<State>) -> El {
         .min_w(0.)
         .instant_changes()
         .fill(paint(g::BASE))
-        .child(filters)
+        .children(sessions.settled.then(|| text("Settled")
+            .key("sessions-archive-heading")
+            .font(TextStyle::new(20., 600.))
+            .color(paint(g::TITLE)).pl(16.).pt(8.)))
         .child(list);
     if offline || failed {
         let status = if offline {
@@ -229,5 +262,5 @@ pub(crate) fn sidebar(s: &State, compact: bool, _cx: &Cx<State>) -> El {
                 ),
         );
     }
-    pane
+    pane.child(footer(sessions.settled, settled))
 }

@@ -39,10 +39,10 @@ test("all root pages, including unlinked sessions, are globally recent-first wit
         : { data: [session("ses_same", 8), { ...session("ses_child", 20), parentID: "ses_same" },
           { ...session("ses_archived", 30), time: { updated: 30, archived: 30 } }], cursor: { next: "older" } }
     },
-  }, { list: async () => ({ data: [session("ses_same", 10)], cursor: {} }) })
+  }, { list: async () => ({ data: [{ ...session("ses_same", 10), agent: "Project" }], cursor: {} }) })
   try {
     expect(await f.request("sessions.list")).toMatchObject({ ok: true, result: { unavailable: [], sessions: [
-      { id: sid(home), title: "Same title", updatedAt: 10 },
+      { id: sid(home), agent: "Project", title: "Same title", updatedAt: 10 },
       { id: sid("local"), title: "Same title", updatedAt: 8 },
       { id: sid("local", "ses_older"), title: "ses_older", updatedAt: 2 },
     ] } })

@@ -101,7 +101,7 @@ fn matrix_rule(width: f32, color: Color) -> rune::Shape {
     rule
 }
 
-/// Fixed English group names only. User text stays in the system face.
+/// Group labels, including primary agent names. Keep the count visible for long names.
 pub fn section(
     title: &str,
     count: usize,
@@ -112,6 +112,9 @@ pub fn section(
     let digits = format!("{count:02}");
     let mut heading = rune::row().center_y().gap(4.).instant_changes().child(
         text(title.to_ascii_uppercase())
+            .min_w(0.)
+            .truncate()
+            .help_when_truncated(title)
             .font(matrix())
             .color(paint(tone))
             .transition(rune::Transition::none()),
