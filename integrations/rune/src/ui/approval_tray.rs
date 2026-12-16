@@ -37,36 +37,37 @@ fn button(
         .center_y()
         .child(label(title, 13., 450., tone));
     if !shortcut.is_empty() {
-        face = face.child(label(
-            shortcut,
-            11.,
-            400.,
-            if primary { tone } else { MUTED },
-        ));
+        face = face.child(
+            text(shortcut)
+                .font(TextStyle::new(11., 400.).lh(16.25))
+                .color(if primary && enabled {
+                    paint(tone).alpha(0.90)
+                } else {
+                    paint(MUTED)
+                }),
+        );
     }
     let button = control_shape(key, title, false, face)
         .h(height)
-        .fill(paint(if primary && enabled {
-            g::PRIMARY
-        } else {
-            g::CARD
-        }))
-        .border(
-            1.,
-            paint(if primary && enabled {
-                g::PRIMARY
-            } else {
-                g::LINE
-            }),
-        )
+        .radius(4.)
         .disabled(!enabled);
-    if enabled {
-        button
-            .hover_fill(paint(if primary { BLUE } else { g::SELECTED }))
-            .press_fill(paint(if primary { g::PRIMARY } else { g::SEGMENT }))
-            .on_press(action)
+    if primary {
+        let button = cards::primary_button(button, enabled);
+        if enabled {
+            button.on_press(action)
+        } else {
+            button
+        }
     } else {
-        button
+        let button = button.fill(paint(g::PANEL)).border(1., paint(g::LINE));
+        if enabled {
+            button
+                .hover_fill(paint(g::SELECTED))
+                .press_fill(paint(g::SEGMENT))
+                .on_press(action)
+        } else {
+            button
+        }
     }
 }
 
@@ -98,7 +99,10 @@ fn scope(id: &str, rules: &[String], armed: bool, width: f32) -> El {
         .center_y()
         .gap(6.)
         .flex_wrap()
-        .child(label("Always:", 12., 400., g::SECONDARY));
+        .child(g::caption(
+            "Always:",
+            if armed { g::SIGNAL } else { g::SECONDARY },
+        ));
     for rule in rules {
         scope = scope.child(
             mono(rule, 12., INK)
@@ -108,12 +112,9 @@ fn scope(id: &str, rules: &[String], armed: bool, width: f32) -> El {
                 .align_y(Align::Center)
                 .px(6.)
                 .py(2.)
-                .radius(6.)
-                .fill(paint(g::TRACK))
-                .border(
-                    if armed { 1.5 } else { 1. },
-                    paint(if armed { BLUE } else { g::TRACK_BORDER }),
-                ),
+                .radius(4.)
+                .fill(paint(g::WELL))
+                .border(1., paint(if armed { g::SIGNAL } else { g::LINE })),
         );
     }
     if rules.is_empty() {
@@ -133,13 +134,14 @@ fn note(s: &State, enabled: bool) -> El {
         .single_line()
         .align_y(Align::Center)
         .px(10.)
-        .radius(7.)
+        .radius(4.)
         .color(paint(INK))
-        .caret_color(paint(BLUE))
+        .caret_color(paint(g::ACCENT))
+        .selection_color(paint(g::ACCENT).alpha(0.26))
         .fill(paint(g::WELL))
         .border(1., paint(g::LINE))
-        .focus_border(paint(BLUE))
-        .focus_ring(2., 1., paint(BLUE))
+        .focus_border(paint(g::ACCENT))
+        .focus_ring(g::FOCUS_WIDTH, 1., g::paint(g::FOCUS))
         .read_only(!enabled)
         .on_focus_change(|s: &mut State, focused, _| s.editing = focused)
         .on_edit(|s: &mut State| &mut s.approvals.note);
@@ -171,7 +173,7 @@ fn receipt_view(r: &Value, receipt: &Receipt, name: &str) -> El {
         .child(check_mark())
         .child(label(status, 12.5, 550., INK))
         .child(
-            label(&delivery, 12.5, 400., MUTED)
+            mono(&delivery, 11., MUTED)
                 .min_w(0.)
                 .truncate()
                 .help(delivery),
@@ -377,7 +379,7 @@ fn card(s: &State, r: &Value, width: f32) -> El {
                 )
                 .child(
                     mono(resource, 14., INK)
-                        .font(TextStyle::new(14., 400.).mono().lh(20.))
+                        .font(TextStyle::new(14., 550.).mono().lh(20.))
                         .key(format!("approval-resource-{id}-{index}"))
                         .grow(1.)
                         .min_w(0.)
@@ -386,7 +388,11 @@ fn card(s: &State, r: &Value, width: f32) -> El {
         );
     }
     if approvals::resources(r, "resources").next().is_none() {
-        requests = requests.child(mono(verb, 14., INK).wrap_anywhere());
+        requests = requests.child(
+            mono(verb, 14., INK)
+                .font(TextStyle::new(14., 550.).mono().lh(20.))
+                .wrap_anywhere(),
+        );
     }
     if let Some(message) = permission["message"]
         .as_str()
@@ -399,15 +405,15 @@ fn card(s: &State, r: &Value, width: f32) -> El {
     } else {
         answers(s, r, focused, width)
     };
-    let mut tile = col()
+    col()
         .key(format!("approval-card-{id}"))
         .w_full()
         .min_w(0.)
         .padding(CARD_INSET)
         .gap(8.)
-        .radius(8.)
-        .fill(paint(g::CARD))
-        .border(1., paint(if focused { BLUE } else { g::LINE }))
+        .radius(4.)
+        .fill(paint(if focused { g::PANEL } else { g::BASE }))
+        .border(1., paint(if focused { g::ACCENT } else { g::HAIR }))
         .frame_motion(rune::Anim::INSTANT)
         .on_focus_within_change({
             let id = id.to_owned();
@@ -419,14 +425,12 @@ fn card(s: &State, r: &Value, width: f32) -> El {
         })
         .child(who)
         .child(requests)
-        .child(col().pt(2.).child(controls));
-    if focused {
-        tile = tile.outline(3., 0., paint(BLUE).alpha(0.25));
-    }
-    if receipt.is_some() {
-        tile = tile.opacity(0.6);
-    }
-    tile
+        .child(
+            col()
+                .pt(2.)
+                .border_sides([1., 0., 0., 0.], paint(g::HAIR))
+                .child(controls),
+        )
 }
 
 pub(super) fn content(s: &State, selected: &Value, body: El, width: f32) -> El {
@@ -437,8 +441,9 @@ pub(super) fn content(s: &State, selected: &Value, body: El, width: f32) -> El {
         _ => format!("{count} approvals waiting"),
     };
     let mut body = body.child(
-        label(title, 24., 600., INK)
-            .font(TextStyle::new(24., 600.).lh(31.))
+        g::caption(title, if count == 0 { g::META } else { g::SIGNAL })
+            .h(31.)
+            .align_y(Align::Center)
             .key("approval-tray-title")
             .role("heading"),
     );

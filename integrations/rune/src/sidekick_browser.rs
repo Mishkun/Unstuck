@@ -694,6 +694,12 @@ fn open_web(s: &mut State, tx: &mut Tx, url: String) {
     }
 }
 
+enum BrowserNotice {
+    Loading(&'static str),
+    Downloading(u64, Option<u64>),
+    Error { message: String, retry: bool },
+}
+
 pub(crate) fn pane(s: &State, cx: &mut Cx<State>) -> El {
     let browser = &s.sidekick_browser;
     let active = browser.active();
@@ -726,7 +732,12 @@ pub(crate) fn pane(s: &State, cx: &mut Cx<State>) -> El {
             status
         } else {
             let tab = match page.tab {
-                Err(error) => return Some((error.into(), None, false)),
+                Err(error) => {
+                    return Some(BrowserNotice::Error {
+                        message: error.into(),
+                        retry: false,
+                    });
+                }
                 Ok(tab) => tab,
             };
             if let Some(error) = browser
@@ -734,29 +745,34 @@ pub(crate) fn pane(s: &State, cx: &mut Cx<State>) -> El {
                 .tab(tab)
                 .and_then(|tab| tab.load_error.as_ref().or(tab.refusal.as_ref()))
             {
-                return Some((error.clone(), None, false));
+                return Some(BrowserNotice::Error {
+                    message: error.clone(),
+                    retry: false,
+                });
             }
             &status
         };
         match engine_status {
             EngineStatus::Ready => None,
-            EngineStatus::Unsupported => {
-                Some(("Browser engine is unavailable.".into(), None, false))
-            }
-            EngineStatus::Failed(failure) => Some((failure.fault.to_string(), None, true)),
+            EngineStatus::Unsupported => Some(BrowserNotice::Error {
+                message: "Browser engine is unavailable.".into(),
+                retry: false,
+            }),
+            EngineStatus::Failed(failure) => Some(BrowserNotice::Error {
+                message: failure.fault.to_string(),
+                retry: true,
+            }),
             EngineStatus::Downloading {
                 downloaded_bytes,
                 total_bytes,
-            } => Some((
-                "Installing the browser engine".into(),
-                Some((*downloaded_bytes, *total_bytes)),
-                false,
-            )),
-            EngineStatus::Verifying => Some(("Verifying the browser engine…".into(), None, false)),
-            EngineStatus::Connecting | EngineStatus::Installed => {
-                Some(("Starting the browser engine…".into(), None, false))
+            } => Some(BrowserNotice::Downloading(*downloaded_bytes, *total_bytes)),
+            EngineStatus::Verifying => {
+                Some(BrowserNotice::Loading("Verifying the browser engine…"))
             }
-            _ => Some(("Preparing the browser engine…".into(), None, false)),
+            EngineStatus::Connecting | EngineStatus::Installed => {
+                Some(BrowserNotice::Loading("Starting the browser engine…"))
+            }
+            _ => Some(BrowserNotice::Loading("Preparing the browser engine…")),
         }
     });
     let panel = col()
@@ -765,85 +781,122 @@ pub(crate) fn pane(s: &State, cx: &mut Cx<State>) -> El {
         .min_w(0.)
         .min_h(0.)
         .fill(g::paint(g::BASE));
-    let Some((message, progress, retry)) = detail else {
+    let Some(notice) = detail else {
         if active.is_some() && browser.fixture_status == Some(EngineStatus::Ready) {
             return panel.child(surface.child(fixture_review_page()));
         }
         return panel.child(surface);
     };
-    let mut status_view = col().gap(10.).px(20.).center();
-    if retry {
-        let mut reason = message.chars();
-        let initial: String = reason
-            .next()
-            .into_iter()
-            .flat_map(char::to_uppercase)
-            .collect();
-        let message = initial + reason.as_str();
-        status_view = status_view
-            .child(
-                text("The browser engine could not be installed")
-                    .font(rune::TextStyle::new(16., 600.)),
-            )
-            .child(text(message).color(g::paint(g::META)).wrap());
-    } else {
-        status_view = status_view.child(text(message));
-    }
-    if let Some((bytes, total)) = progress {
-        let detail = match total.filter(|&total| total > 0) {
-            Some(total) => {
+    let status_view = col()
+        .w_full()
+        .max_w(352.)
+        .padding(14.)
+        .gap(8.)
+        .radius(4.)
+        .fill(g::paint(g::PANEL))
+        .border(0.5, g::paint(g::HAIR))
+        .instant_changes();
+    let title = |message: &str, tone| {
+        text(message)
+            .font(rune::TextStyle::new(15., 600.).lh(19.))
+            .color(g::paint(tone))
+            .w_full()
+            .wrap_anywhere()
+    };
+    let mut status_view = match notice {
+        BrowserNotice::Loading(message) => status_view.child(title(message, g::TITLE)),
+        BrowserNotice::Downloading(bytes, total) => {
+            let progress = total.filter(|&total| total > 0).map(|total| {
                 let percent = (bytes.saturating_mul(100) / total).min(100);
-                status_view = status_view.child(
-                    row()
-                        .w(180.)
-                        .h(4.)
-                        .radius(2.)
-                        .fill(g::paint(g::TRACK))
-                        .child(
-                            el().w(180. * percent as f32 / 100.)
-                                .h(4.)
-                                .radius(2.)
-                                .fill(g::paint(g::ACCENT)),
-                        ),
-                );
-                format!(
+                (percent, total)
+            });
+            let detail = match progress {
+                Some((percent, total)) => format!(
                     "{percent}% · {} of {} MB",
                     bytes / 1_000_000,
                     total.div_ceil(1_000_000)
+                ),
+                None => format!("{} MB downloaded", bytes / 1_000_000),
+            };
+            status_view
+                .child(title("Installing the browser engine", g::TITLE))
+                .child(
+                    row()
+                        .w_full()
+                        .h(3.)
+                        .radius(1.5)
+                        .fill(g::paint(g::TRACK))
+                        .children(progress.map(|(percent, _)| {
+                            el().w_frac(percent as f32 / 100.)
+                                .h_full()
+                                .radius(1.5)
+                                .fill(g::paint(g::ACCENT))
+                        })),
+                )
+                .child(g::caption(detail, g::SECONDARY).truncate())
+                .child(
+                    text("The page opens here when installation finishes.")
+                        .font(rune::TextStyle::new(12., 400.).lh(16.))
+                        .color(g::paint(g::SECONDARY))
+                        .wrap(),
+                )
+        }
+        BrowserNotice::Error { message, retry } => {
+            if retry {
+                let mut reason = message.chars();
+                let initial: String = reason
+                    .next()
+                    .into_iter()
+                    .flat_map(char::to_uppercase)
+                    .collect();
+                let reason = initial + reason.as_str();
+                status_view
+                    .child(title("The browser engine could not be installed", g::TITLE))
+                    .child(
+                        text(&reason)
+                            .font(rune::TextStyle::new(12., 400.).lh(16.))
+                            .color(g::paint(g::DANGER))
+                            .wrap_anywhere()
+                            .max_lines(3)
+                            .help_when_truncated(&reason),
+                    )
+                    .child(button("Retry", g::ACCENT, |s: &mut State, _| {
+                        if s.sidekick_browser.fixture_status.is_none() {
+                            s.sidekick_browser.host.retry_install();
+                        }
+                    }))
+            } else {
+                status_view.child(
+                    title(&message, g::DANGER)
+                        .max_lines(3)
+                        .help_when_truncated(&message),
                 )
             }
-            None => format!("{} MB downloaded", bytes / 1_000_000),
-        };
-        status_view = status_view
-            .child(text(detail).color(g::paint(g::META)))
-            .child(
-                text("The page opens here when installation finishes.").color(g::paint(g::META)),
-            );
-    }
-    if retry {
-        status_view = status_view.child(button("Retry", |s: &mut State, _| {
-            if s.sidekick_browser.fixture_status.is_none() {
-                s.sidekick_browser.host.retry_install();
-            }
-        }));
-    }
+        }
+    };
     if let Some((session, page)) = browser.shown.as_ref().zip(active) {
         let target = Target {
             owner: session.clone(),
             page: page.page.clone(),
         };
         if can_open_external(s, &target) {
-            status_view = status_view.child(button("Open in the default browser", move |s, tx| {
-                external(s, &target, tx);
-            }));
+            status_view = status_view.child(button(
+                "Open in the default browser",
+                g::BODY,
+                move |s, tx| external(s, &target, tx),
+            ));
         }
     }
-    // A real focus target is still present while installation finishes.
+    // Keep the real focus target mounted, and anchor the bottom action while
+    // progress and error copy change above it.
     panel.child(surface).child(
-        el().absolute(0., 0.)
+        col()
+            .absolute(0., 0.)
             .w_full()
-            .h_full()
-            .center()
+            .h_frac(0.66)
+            .items_center()
+            .justify_end()
+            .px(16.)
             .child(status_view),
     )
 }
@@ -855,7 +908,11 @@ fn fixture_review_page() -> El {
         .h_full()
         .padding(24.)
         .gap(16.)
-        .child(text("Shortcut label review").font(rune::TextStyle::new(23., 600.)))
+        .child(
+            text("Shortcut label review")
+                .font(rune::TextStyle::new(23., 600.))
+                .wrap(),
+        )
         .child(
             text("Check the labels below before publishing the updated shortcuts.")
                 .wrap()
@@ -872,7 +929,11 @@ fn fixture_review_page() -> El {
         )
 }
 
-fn button(label: &'static str, action: impl Fn(&mut State, &mut Tx) + 'static) -> El {
+fn button(
+    label: &'static str,
+    tone: g::Tone,
+    action: impl Fn(&mut State, &mut Tx) + 'static,
+) -> El {
     row()
         .key(label)
         .role("button")
@@ -881,11 +942,23 @@ fn button(label: &'static str, action: impl Fn(&mut State, &mut Tx) + 'static) -
         .press_on_return()
         .h(28.)
         .px(10.)
-        .radius(5.)
+        .radius(4.)
         .center()
-        .fill(g::paint(g::PANEL))
-        .child(text(label))
-        .on_press(action)
+        .border(0.5, g::paint(g::LINE))
+        .hover_fill(g::paint(g::SELECTED))
+        .press_fill(g::paint(g::SEGMENT))
+        .hover_motion(rune::Anim::INSTANT, rune::Anim::INSTANT)
+        .press_motion(rune::Anim::INSTANT, rune::Anim::INSTANT)
+        .focus_ring(g::FOCUS_WIDTH, 2., g::paint(g::FOCUS))
+        .child(
+            text(label)
+                .font(rune::TextStyle::new(12.5, 550.))
+                .color(g::paint(tone)),
+        )
+        .on_press(move |s: &mut State, tx: &mut Tx| {
+            tx.instant();
+            action(s, tx);
+        })
 }
 
 #[cfg(test)]

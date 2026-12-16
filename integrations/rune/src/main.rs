@@ -6,6 +6,7 @@ mod graphite;
 #[cfg(target_os = "macos")]
 mod native_route;
 mod presentation_probe;
+mod project_glyph;
 mod projects;
 mod sidekick_browser;
 mod sidekick_terminal;
@@ -185,6 +186,7 @@ fn main() {
         } else {
             ("Inter", "ui-monospace")
         },
+        fonts: &[include_bytes!("../assets/BitcountGridSingle.ttf")],
         setup: Some(|state: &mut ui::State, waker| {
             #[cfg(target_os = "macos")]
             state.sidekick_terminal.configure_font();

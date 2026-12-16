@@ -75,6 +75,16 @@ impl QueueCache {
 }
 
 impl PrivateCache {
+    pub fn preferences(kind: &str) -> Option<Self> {
+        let home = PathBuf::from(env::var_os("HOME")?);
+        let root = fs::canonicalize(env::var_os("INBOX_PROJECT_ROOT")?).ok()?;
+        let directory = home.join("Library/Application Support")
+            .join(opencode_inbox::instance::id()).join("Preferences");
+        // Host identity is already part of each key. Adding another host must
+        // not discard the user's choices for existing sessions.
+        Some(Self::scoped(&directory, kind, &root, &[]))
+    }
+
     pub fn configured(kind: &str) -> Option<Self> {
         let home = PathBuf::from(env::var_os("HOME")?);
         let root = fs::canonicalize(env::var_os("INBOX_PROJECT_ROOT")?).ok()?;

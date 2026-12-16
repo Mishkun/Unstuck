@@ -39,6 +39,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--agent-home", type=Path, required=True)
     parser.add_argument("--bun", type=Path, default=shutil.which("bun"))
+    parser.add_argument("--local-host-label", choices=("Work", "Home"), help="Display name for this Mac's local sessions")
     parser.add_argument("--install", action="store_true")
     parser.add_argument(
         "--destination", type=Path, default=Path.home() / "Applications"
@@ -110,6 +111,8 @@ def main():
         ):
             parser.error("Expected a physical absolute --native-route-file path")
         extra[NATIVE_ROUTE_FILE] = route_file
+    if args.local_host_label:
+        extra["UNSTUCK_LOCAL_HOST_LABEL"] = args.local_host_label
     isolated = args.bundle_id != BUNDLE_ID
     if isolated:
         extra["ASYNC_INBOX_INSTANCE_ID"] = args.bundle_id
@@ -242,6 +245,7 @@ def main():
         checkout / "integrations/menubar/inbox-tray-waiting.svg",
         resources / "inbox-tray-waiting.svg",
     )
+    shutil.copy2(rune / "assets/OFL.txt", resources / "Bitcount-Grid-Single-OFL.txt")
     shutil.copy2(rune / "assets/AppIcon.icns", resources / "AppIcon.icns")
     # A reused build output may still contain resources no longer shipped.
     for name in (

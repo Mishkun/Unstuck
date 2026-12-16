@@ -118,7 +118,7 @@ fn system_theme_change_repaints_the_same_open_inbox() {
     let mut ui = native_ui();
     let selected = ui.state.selected.clone();
     let row = ui.presented("row-release").unwrap().0;
-    for (dark, background) in [(false, "#F5F6F8"), (true, "#090A0C"), (false, "#F5F6F8")] {
+    for (dark, background) in [(false, "#F8FBFA"), (true, "#0A0E0F"), (false, "#F8FBFA")] {
         ui.set_system_dark(dark);
         ui.frame(1.);
         let expected = rune::color::hex(background).unwrap();
@@ -156,6 +156,75 @@ fn tab_navigation_skips_sidebar_resize_handle() {
             }
         }
         assert!(visited.len() > 5);
+    }
+}
+
+#[test]
+fn projects_keep_small_glyphs_and_a_clear_resizable_seam() {
+    let mut state = State::default();
+    fixture_projects(&mut state);
+    let mut ui = Runtime::new(state, view, (1080., 760.), Env::default());
+    ui.frame(0.);
+    for key in ["project-glyph-projects/native-demo", "projects-title-glyph"] {
+        assert_eq!(ui.presented(key).unwrap().0[2..], [13., 13.], "{key}");
+    }
+    assert!(ui.presented("project-projects/native-demo").unwrap().0[3] >= 28.);
+    let (x, y) = ui.find("sidebar-divider").unwrap();
+    assert!(!ui.elements().iter().any(|e| {
+        let [left, _, width, height] = e.rect;
+        (left - x).abs() <= 2. && width > 0. && width <= 2. && height > 500. && e.fill.a > 0.
+    }));
+    ui.pointer_down(x, y);
+    ui.pointer_move(x + 60., y);
+    ui.frame(0.);
+    ui.pointer_up(x + 60., y);
+    ui.frame(0.);
+    assert!((ui.find("sidebar-divider").unwrap().0 - x - 60.).abs() < 2.);
+}
+
+#[test]
+fn composer_focus_is_immediate_and_only_breathes_in_an_active_visible_window() {
+    use crate::graphite as g;
+    fn reduced(s: &State, cx: &mut rune::Cx<State>) -> rune::El {
+        cx.reduced_motion(true);
+        view(s, cx)
+    }
+    for (visible, active, reduce) in [
+        (true, true, false),
+        (true, true, true),
+        (true, false, false),
+        (false, true, false),
+    ] {
+        let mut state = State::default();
+        fixture(&mut state);
+        state.window_visible = visible;
+        state.window_focused = active;
+        let render: fn(&State, &mut rune::Cx<State>) -> rune::El =
+            if reduce { reduced } else { view };
+        let mut ui = Runtime::new(state, render, (1080., 760.), Env::default());
+        let shell = |ui: &Runtime<State>| {
+            ui.elements()
+                .into_iter()
+                .find(|e| e.key.as_deref() == Some("reply-shell"))
+                .unwrap()
+        };
+        ui.frame(0.);
+        let before = shell(&ui);
+        assert!(before.loop_phase.is_none());
+        ui.update(|_, tx| tx.focus("reply-release", true));
+        ui.frame(0.);
+        let focused = shell(&ui);
+        assert_eq!(focused.rect, before.rect);
+        assert_eq!(focused.border_color, Some(g::paint(g::FOCUS)));
+        let animating = visible && active && !reduce;
+        assert_eq!(focused.loop_phase.is_some(), animating);
+        ui.frame(0.3);
+        let later = shell(&ui);
+        assert_eq!(later.loop_phase != focused.loop_phase, animating);
+        assert_eq!(later.border_color, focused.border_color);
+        ui.update(|_, tx| tx.blur());
+        ui.frame(0.);
+        assert_eq!(shell(&ui).border_color, before.border_color);
     }
 }
 
@@ -763,10 +832,10 @@ fn new_approvals_arrive_while_the_last_rejection_receipt_is_selected() {
         let elements = ui.elements();
         assert!(elements
             .iter()
-            .any(|e| e.text.as_deref() == Some("Waiting for you")));
+            .any(|e| e.text.as_deref() == Some("WAITING FOR YOU")));
         assert!(!elements
             .iter()
-            .any(|e| e.text.as_deref() == Some("Blocking")));
+            .any(|e| e.text.as_deref() == Some("BLOCKING")));
 
         changed(&mut ui);
         if stalled {
@@ -925,12 +994,11 @@ fn wide_reader_uses_the_pane_and_keeps_context_beside_actions() {
     assert_eq!(ui.presented("reply-shell").unwrap().0, shell);
     assert_eq!(ui.presented("reply-viewport").unwrap().0, field);
     assert!(has_reader_surface(&ui));
-    assert!(ui.instances.iter().any(|i| {
-        i.rect == shell
-            && i.radii == [12.; 4]
-            && i.params[0] == 2.
-            && i.border == crate::graphite::paint(crate::graphite::ACCENT).premul_srgb(1.)
-    }));
+    let rim = ui.elements().into_iter()
+        .find(|e| e.key.as_deref() == Some("reply-shell"))
+        .unwrap();
+    assert_eq!(rim.rect, shell);
+    assert_eq!(rim.border_color, Some(crate::graphite::paint(crate::graphite::FOCUS)));
 }
 
 #[test]
@@ -1278,11 +1346,11 @@ fn queue_sections_projects_selection_and_type_icons_follow_the_sidebar_grid() {
     let mut ui = Runtime::new(state, view, (1080., 760.), Env::default());
     ui.frame(0.);
     let elements = ui.elements();
-    for label in [
-        "Waiting for you",
-        "Updates",
-        "Release checks",
-        "Developer tools",
+    for (label, x) in [
+        ("WAITING FOR YOU", 16.),
+        ("UPDATES", 16.),
+        ("Release checks", 44.),
+        ("Developer tools", 44.),
     ] {
         let element = elements
             .iter()
@@ -1293,8 +1361,23 @@ fn queue_sections_projects_selection_and_type_icons_follow_the_sidebar_grid() {
                     && e.path.contains("queue-scroll")
             })
             .expect(label);
-        assert_eq!(element.rect[0], 16., "{label}");
+        assert_eq!(element.rect[0], x, "{label}");
     }
+    let project_glyphs: Vec<_> = elements
+        .iter()
+        .filter(|element| {
+            element
+                .key
+                .as_deref()
+                .is_some_and(|key| key.starts_with("queue-project-") && key.ends_with("-glyph"))
+        })
+        .collect();
+    assert!(!project_glyphs.is_empty());
+    for glyph in project_glyphs {
+        assert_eq!(glyph.rect[0], 16.);
+        assert_eq!(glyph.rect[2..], [13., 13.]);
+    }
+    assert_eq!(ui.presented("reader-context-project-glyph").unwrap().0[2..], [13., 13.]);
     let sidebar = ui.presented("queue-scroll").unwrap().0;
     let selected = ui.presented("row-docs").unwrap().0;
     assert_eq!(selected[0], 8.);
@@ -1312,8 +1395,15 @@ fn queue_sections_projects_selection_and_type_icons_follow_the_sidebar_grid() {
     assert_eq!(footer.rect[0], 16.);
     let count = elements
         .iter()
-        .find(|e| e.text.as_deref() == Some("2") && e.path.contains("queue-urgency-0"))
+        .find(|e| e.key.as_deref() == Some("section-count-0"))
         .unwrap();
+    fn has_count(node: &Value) -> bool {
+        (node["key"] == "section-count-0" && node["name"] == "2")
+            || node["children"]
+                .as_array()
+                .is_some_and(|nodes| nodes.iter().any(has_count))
+    }
+    assert!(has_count(&ui.accessibility_json()));
     assert_eq!(count.rect[0] + count.rect[2], sidebar[0] + sidebar[2] - 16.);
 }
 
@@ -1740,6 +1830,31 @@ fn leader(ui: &mut Runtime<State>) {
 }
 
 #[test]
+fn settled_filter_and_shortcut_share_visibility_without_mutating_messages() {
+    let mut ui = native_ui();
+    ui.update(|s, _| {
+        s.sidebar_width = Some(220.);
+        s.rows[2]["disposition"] = json!("answered");
+    });
+    ui.frame(0.);
+    assert!(ui.find("row-search").is_none());
+    let selected = ui.state.selected.clone();
+    let rows = ui.state.rows.clone();
+    let button = ui.presented("settled-filter").unwrap().0;
+    let archived = ui.presented("hidden-toggle").unwrap().0;
+    assert!(archived[0] + archived[2] <= button[0] && button[0] + button[2] <= 220.);
+    tap(&mut ui, "settled-filter");
+    assert!(ui.find("row-search").is_some());
+    assert_eq!(ui.presented("settled-filter").unwrap().0, button);
+    letter(&mut ui, "H");
+    assert!(ui.find("row-search").is_none());
+    assert_eq!(ui.state.selected, selected);
+    assert_eq!(ui.state.rows, rows);
+    tap(&mut ui, "hidden-toggle");
+    assert!(ui.find("settled-filter").is_none());
+}
+
+#[test]
 fn keyboard_only_navigation_and_triage_have_distinct_scopes() {
     let mut ui = native_ui();
     ui.set_viewport((560., 640.), 1.);
@@ -1909,6 +2024,88 @@ fn russian_key_positions_navigate_but_editor_keeps_cyrillic() {
         .any(|e| e.text.as_deref() == Some("Preview only — nothing saved or sent.")));
 }
 
+fn command_digit(ui: &mut Runtime<State>, digit: &str) {
+    ui.key(KeyEvent {
+        key: Key::Text(digit.into()),
+        mods: Mods {
+            cmd: true,
+            logo: true,
+            ..Mods::default()
+        },
+    });
+    ui.frame(0.);
+}
+
+#[test]
+fn command_digits_restore_both_composers_and_drafts() {
+    let mut state = State::default();
+    fixture(&mut state);
+    projects::fixture_sessions(&mut state);
+    let selected = state.selected.clone();
+    let reply = format!("reply-{}", selected.as_deref().unwrap());
+    let followup = "project-followup-demo:ses_builder";
+    let mut ui = Runtime::new(state, view, (1080., 800.), Env::default());
+    ui.frame(0.);
+    ui.update(|_, tx| tx.focus(reply.clone(), false));
+    ui.frame(0.);
+    letter(&mut ui, "Inbox draft ");
+    letter(&mut ui, "2");
+    command_digit(&mut ui, "1");
+    assert_eq!(ui.presented_focus_key(), Some(reply.as_str()));
+    command_digit(&mut ui, "2");
+    assert!(ui.state.show_projects);
+    ui.update(|_, tx| tx.focus(followup, false));
+    ui.frame(0.);
+    assert_eq!(ui.presented_focus_key(), Some(followup));
+    letter(&mut ui, "1");
+    letter(&mut ui, " project draft");
+    command_digit(&mut ui, "1");
+    assert!(!ui.state.show_projects);
+    assert_eq!(ui.state.selected, selected);
+    assert_eq!(ui.presented_focus_key(), Some(reply.as_str()));
+    assert!(ui
+        .elements()
+        .iter()
+        .any(|e| e.text.as_deref() == Some("Inbox draft 2")));
+    command_digit(&mut ui, "2");
+    assert_eq!(ui.presented_focus_key(), Some(followup));
+    assert!(ui
+        .elements()
+        .iter()
+        .any(|e| e.text.as_deref() == Some("1 project draft")));
+}
+
+#[test]
+fn command_digits_require_exact_modifiers_and_respect_help() {
+    let mut ui = native_ui();
+    for (shift, alt, ctrl) in [
+        (true, false, false),
+        (false, true, false),
+        (false, false, true),
+    ] {
+        ui.key(KeyEvent {
+            key: Key::Text("2".into()),
+            mods: Mods {
+                cmd: true,
+                shift,
+                alt,
+                ctrl,
+                ..Mods::default()
+            },
+        });
+        ui.frame(0.);
+        assert!(!ui.state.show_projects);
+    }
+    press(&mut ui, Key::Function(1));
+    command_digit(&mut ui, "2");
+    assert!(ui.state.help && !ui.state.show_projects);
+    press(&mut ui, Key::Escape);
+    command_digit(&mut ui, "2");
+    assert!(ui.state.show_projects);
+    command_digit(&mut ui, "1");
+    assert!(!ui.state.show_projects);
+}
+
 #[test]
 fn only_exact_command_enter_sends_from_focused_composers() {
     for (setup, sent) in [
@@ -2001,6 +2198,32 @@ fn only_exact_command_enter_sends_from_focused_composers() {
 }
 
 #[test]
+fn shortcuts_wrap_inside_the_dialog_in_both_workspaces() {
+    for width in [360., 1080.] {
+        for project in [false, true] {
+            let mut ui = native_ui();
+            ui.set_viewport((width, 680.), 1.);
+            if project {
+                letter(&mut ui, "2");
+            }
+            press(&mut ui, Key::Function(1));
+            let [x, _, w, _] = ui.presented("keys-scroll").unwrap().0;
+            for el in ui
+                .elements()
+                .iter()
+                .filter(|e| e.path.contains("keys-scroll") && e.text.is_some())
+            {
+                assert!(
+                    el.rect[0] >= x - 1. && el.rect[0] + el.rect[2] <= x + w + 1.,
+                    "{:?} outside shortcut list at {width} pt",
+                    el.text
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn rendered_keyboard_help_shows_command_enter_for_send() {
     let mut ui = native_ui();
     letter(&mut ui, "i");
@@ -2020,6 +2243,7 @@ fn rendered_keyboard_help_shows_command_enter_for_send() {
         .iter()
         .any(|e| e.text.as_deref() == Some("Send if ready")));
     assert!(elements.iter().any(|e| e.text.as_deref() == Some("⌘↩")));
+    assert!(elements.iter().any(|e| e.text.as_deref() == Some("⌘1/⌘2")));
     assert!(!elements.iter().any(|e| e.text.as_deref() == Some("s")));
     assert!(!elements.iter().any(|e| {
         e.text

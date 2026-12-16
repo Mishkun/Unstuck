@@ -9,6 +9,24 @@ use unicode_segmentation::UnicodeSegmentation;
 pub(super) fn split_message(body: &str) -> (&str, &str) {
     let body = body.trim();
     let first_line = body.lines().next().unwrap_or("");
+    // References need their definitions; a multi-line link needs both halves.
+    if first_line.contains('[') && body.len() > first_line.len() {
+        use pulldown_cmark::LinkType;
+        for (event, range) in Parser::new(body).into_offset_iter() {
+            if range.start >= first_line.len() {
+                break;
+            }
+            if let Event::Start(Tag::Link { link_type, .. }) = event
+                && (range.end > first_line.len()
+                    || matches!(
+                        link_type,
+                        LinkType::Reference | LinkType::Collapsed | LinkType::Shortcut
+                    ))
+            {
+                return ("", body);
+            }
+        }
+    }
     if matches!(Parser::new(body).next(), Some(Event::Start(tag)) if !matches!(tag, Tag::Paragraph | Tag::Heading { .. }))
     {
         return ("", body);
@@ -235,16 +253,17 @@ fn anchored_reply(s: &State, reply: &Value, images: &[Value], folded: bool) -> E
     }
     let style = PillStyle::new()
         .icon(&HISTORY_IMAGE)
-        .bg(paint(g::SEGMENT))
+        .bg(paint(g::PANEL))
         .fg(paint(g::TITLE))
         .ring(paint(g::LINE), 1.)
-        .radius(6.)
+        .radius(4.)
         .pad_x(6.)
         .margin_x(2.);
     let mut view = text(visible)
         .font(TextStyle::new(14., 400.).lh(22.))
         .color(paint(g::BODY))
         .selectable(true)
+        .selection_color(paint(g::ACCENT).alpha(0.26))
         .wrap();
     let mut unavailable = Vec::new();
     let mut previewable = false;
@@ -409,7 +428,7 @@ fn event_view(s: &State, current: &Value, entry: &Value, session_mark: &impl Fn(
     const HEADING_HEIGHT: f32 = 23.;
     const MARK_SIZE: f32 = 14.;
     const TITLE_STYLE: TextStyle = TextStyle::new(13., 600.);
-    const META_STYLE: TextStyle = TextStyle::new(10.5, 400.).mono();
+    const META_STYLE: TextStyle = TextStyle::new(11., 500.).mono().lh(14.);
     // Keep the first line and its neighbors centered in the original single-line slot.
     let first_line_offset = |height| (HEADING_HEIGHT - height) / 2.;
     let meta = |label: &str, tone| {
@@ -436,7 +455,7 @@ fn event_view(s: &State, current: &Value, entry: &Value, session_mark: &impl Fn(
     };
     let mut title = text(author)
         .font(TITLE_STYLE)
-        .color(paint(tone))
+        .color(paint(if own { g::TITLE } else { tone }))
         .mt(first_line_offset(TITLE_STYLE.line_px()));
     if step_changes.len() == 1 {
         title = title.shrink().min_w(0.).wrap();
@@ -448,8 +467,9 @@ fn event_view(s: &State, current: &Value, entry: &Value, session_mark: &impl Fn(
         .gap(8.)
         .items_start()
         .focusable(true)
+        .radius(4.)
         .label(ax_label)
-        .focus_ring(2., 2., paint(g::ACCENT))
+        .focus_ring(g::FOCUS_WIDTH, 2., g::paint(g::FOCUS))
         .child(mark.mt(first_line_offset(MARK_SIZE)))
         .child(title);
     if let Some(state) = state {
@@ -471,6 +491,7 @@ fn event_view(s: &State, current: &Value, entry: &Value, session_mark: &impl Fn(
         heading = heading
             .role("button")
             .press_on_return()
+            .hover_fill(paint(g::PANEL))
             .on_press(move |s: &mut State| toggle(s, &action_key))
             .child(meta(if open { "▾ Less" } else { "▸ More" }, g::META));
     }
@@ -614,20 +635,28 @@ pub(super) fn history(s: &State, current: &Value, session_mark: impl Fn() -> El)
                 .pb(5.)
                 .gap(8.)
                 .center_y()
-                .child(
-                    text("Thread history")
-                        .font(TextStyle::new(15., 600.))
-                        .color(paint(g::TITLE)),
-                )
-                .child(mono(format!("{}", entries.len()), 11., g::META)),
+                .child(g::caption("Thread history", g::SECONDARY).h(18.75))
+                .child(g::caption(entries.len().to_string(), g::META)),
         );
     let earlier = entries.len().saturating_sub(RECENT);
     let all = show_all(s, current);
-    for entry in entries
+    for (index, entry) in entries
         .iter()
         .take(if all { entries.len() } else { RECENT })
+        .enumerate()
     {
-        thread = thread.child(event_view(s, current, entry, &session_mark));
+        let event = event_view(s, current, entry, &session_mark);
+        // The separator is painted inside the row gap so keyboard targets and
+        // the thread's scroll extent keep their existing dimensions.
+        thread = thread.child(if index == 0 {
+            event
+        } else {
+            event.child(
+                el().pin(Some(22.), Some(-5.), Some(0.), None)
+                    .h(1.)
+                    .fill(paint(g::HAIR)),
+            )
+        });
     }
     if earlier > 0 {
         let label = if all {
@@ -645,9 +674,9 @@ pub(super) fn history(s: &State, current: &Value, session_mark: impl Fn() -> El)
                 .label(&label)
                 .focusable(true)
                 .press_on_return()
-                .focus_ring(2., 2., paint(g::ACCENT))
+                .focus_ring(g::FOCUS_WIDTH, 2., g::paint(g::FOCUS))
                 .py(4.)
-                .child(mono(label, 11., g::ACCENT))
+                .child(g::caption(label, g::ACCENT))
                 .on_press(|s: &mut State| toggle(s, OLDER)),
         );
     }

@@ -3,6 +3,7 @@ use crate::graphite::{
     self as g, mono, paint, ACCENT as BLUE, BASE as QUEUE, HAIR as RULE, META as MUTED, PANEL,
     TITLE as INK,
 };
+use crate::project_glyph::project_glyph;
 use rune::{col, el, row, text, Align, Cx, El, ScrollFade, ScrollSpec, Shape, Side, TextStyle, Tx};
 #[path = "identity.rs"]
 mod identity;
@@ -35,8 +36,18 @@ fn control(key: &str, name: &str, selected: bool, action: impl Fn(&mut State) + 
 fn workspace_tab(s: &State, key: &str, name: &str, projects_tab: bool) -> El {
     let selected = s.show_projects == projects_tab;
     let remember_focus = s.show_projects != projects_tab && sidekick::visible(s);
-    let face = label(name, 12.5, 500., if selected { INK } else { g::BODY });
+    let face = label(name, 13., 600., if selected { BLUE } else { g::SECONDARY });
     control_shape(key, name, selected, face)
+        .px(5.)
+        .role("tab")
+        .checked(selected)
+        .help(format!("{name} (⌘{})", if projects_tab { 2 } else { 1 }))
+        .border_sides(
+            [0., 0., 2., 0.],
+            paint(if selected { BLUE } else { g::CLEAR }),
+        )
+        .radius(3.)
+        .instant_changes()
         .hover_fill(paint(g::SELECTED))
         .press_fill(paint(g::SEGMENT))
         .preserve_focus_on_press(remember_focus)
@@ -74,18 +85,18 @@ fn control_shape(key: &str, name: &str, selected: bool, face: El) -> El {
         .h(28.)
         .px(10.)
         .center()
-        .radius(6.)
+        .radius(4.)
         .fill(paint(if selected { g::SEGMENT } else { g::CLEAR }))
-        .focus_ring(2., 2., paint(BLUE))
+        .focus_ring(g::FOCUS_WIDTH, 2., g::paint(g::FOCUS))
         .child(face)
 }
-static IDLE_TRAY: rune::Icon = rune::Icon::svg(
-    "inbox-tray",
+static UNSTUCK_MARK: rune::Icon = rune::Icon::svg(
+    "unstuck-mark",
     include_str!("../../../menubar/inbox-tray.svg"),
 );
 
 fn brand_mark(key: &'static str, size: f32, tone: g::Tone) -> El {
-    rune::icon(&IDLE_TRAY, size)
+    rune::icon(&UNSTUCK_MARK, size)
         .key(key)
         .icon_one_color()
         .color(paint(tone))
@@ -164,34 +175,34 @@ fn toolbar(s: &State, width: f32, compact: bool) -> El {
         .then(|| projects::open_control(s, compact))
         .flatten();
     let compact_project = compact && project_open.is_some();
-    let show_mark = sidebar.map_or(width >= 430., |sidebar| sidebar >= 250.);
+    let show_mark = sidebar.map_or(
+        width >= 430. || (!s.show_projects && (320.0..COMPACT_TITLE_ACTIONS).contains(&width)),
+        |sidebar| sidebar >= 250.,
+    );
     let segments = row()
-        .padding(3.)
-        .gap(2.)
-        .radius(8.)
-        .fill(paint(g::TRACK))
-        .border(1., paint(g::TRACK_BORDER))
+        .gap(4.)
+        .center_y()
         .child(
             workspace_tab(s, "inbox-tab", "Inbox", false)
                 .w(if show_mark { 62. } else { 58. })
-                .h(22.),
+                .h(28.),
         )
         .child(
             workspace_tab(s, "projects-tab", "Projects", true)
                 .w(if show_mark { 70. } else { 66. })
-                .h(22.),
+                .h(28.),
         );
     let mut tabs = row()
         .key("window-tabs")
         .h_full()
         .pl(if cfg!(target_os = "macos") { 86. } else { 16. })
         .center_y()
-        .gap(8.)
+        .gap(6.)
         .fill(paint(if compact_project { PANEL } else { QUEUE }))
         .frame_motion(rune::Anim::INSTANT)
         .window_drag();
     if show_mark {
-        tabs = tabs.child(brand_mark("titlebar-brand", 16., BLUE));
+        tabs = tabs.child(brand_mark("titlebar-brand", 20., BLUE));
     }
     tabs = if sidebar == Some(sidekick::RAIL_WIDTH) {
         row()
@@ -364,7 +375,7 @@ fn queue_row(s: &State, r: &Value, compact: bool, rail: bool) -> El {
         .child(mono(&elapsed, 11., age_tone));
     let session = identity.session_description();
     let host = identity.host_description();
-    let title_tone = if read { MUTED } else { INK };
+    let title_tone = if read && !active { MUTED } else { INK };
     let title = label(&preview, 13., 500., title_tone).key(format!("row-body-{id}"));
     let visible_title = if approval {
         let mut line = row()
@@ -403,7 +414,7 @@ fn queue_row(s: &State, r: &Value, compact: bool, rail: bool) -> El {
         .press_on_return()
         .w_full()
         .min_h(52.)
-        .radius(8.)
+        .radius(4.)
         .py(7.)
         .px(SIDEBAR_ITEM_PADDING)
         .gap(if rail { 5. } else { 14. })
@@ -411,7 +422,7 @@ fn queue_row(s: &State, r: &Value, compact: bool, rail: bool) -> El {
         .fill(paint(if active { g::SELECTED } else { QUEUE }))
         .border(1., paint(if active { g::LINE } else { g::CLEAR }))
         .hover_fill(paint(g::SELECTED))
-        .focus_ring(2., 0., paint(BLUE))
+        .focus_ring(g::FOCUS_WIDTH, 0., g::paint(g::FOCUS))
         // Refresh and focus must not interpolate row geometry or crossfade text.
         .frame_motion(rune::Anim::INSTANT)
         .transition_motion(rune::Anim::INSTANT, rune::Anim::INSTANT)
@@ -489,16 +500,11 @@ fn queue_row(s: &State, r: &Value, compact: bool, rail: bool) -> El {
                             g::WAIT_BASE
                         }),
                     ),
-                    (0.55, surface),
+                    (0.36, surface),
                     (1., surface),
                 ],
             )
-            .child(
-                el().absolute(0., 12.)
-                    .size(2.5, 28.)
-                    .radius(1.25)
-                    .fill(paint(g::SIGNAL)),
-            );
+            .child(el().absolute(0., 12.).size(3., 28.).fill(paint(g::SIGNAL)));
     }
     if receipt.is_some() {
         tile.opacity(0.65)
@@ -552,13 +558,22 @@ pub(crate) fn type_glyph(r: &Value, blocker: bool, read: bool) -> El {
         .child(el().absolute(-left, 0.).size(14., 14.).shape(ink))
 }
 fn empty_panel(title: &str, detail: &str) -> El {
+    empty_panel_with_mark(
+        title,
+        detail,
+        el().size(34., 34.)
+            .center()
+            .child(brand_mark("empty-queue-brand", 28., g::DECORATIVE)),
+    )
+}
+fn empty_panel_with_mark(title: &str, detail: &str, mark: El) -> El {
     let panel = col()
         .grow(1.)
         .min_w(0.)
         .center()
         .padding(24.)
         .gap(10.)
-        .child(brand_mark("empty-reader-brand", 34., g::SECONDARY))
+        .child(mark)
         .child(label(title, 20., 610., INK).wrap());
     if detail.is_empty() {
         panel
@@ -640,29 +655,40 @@ fn sidebar(s: &State, compact: bool, rail: bool) -> El {
                 1 => "Requests",
                 _ => "Updates",
             };
+            let tone = match rank {
+                0 => g::SIGNAL,
+                1 => BLUE,
+                _ => g::SECONDARY,
+            };
+            let count = if rank == 0 && !hidden {
+                waiting_count
+            } else {
+                rows.iter().filter(|row| priority(row) == rank).count()
+            };
             let mut heading = row()
                 .key(format!("queue-urgency-{rank}"))
-                .min_h(28.)
+                .h(30.)
                 .px(SIDEBAR_ITEM_PADDING)
+                .gap(10.)
                 .center_y()
-                // Keep the rule's colour when the rail changes its thickness.
-                .border_sides([0.; 4], paint(RULE))
+                .instant_changes()
                 .child(
-                    label(
-                        title,
-                        13.,
-                        600.,
-                        if rank == 0 { g::SIGNAL } else { g::TITLE },
-                    )
-                    .transition(rune::Transition::none()),
+                    g::caption(title.to_uppercase(), tone)
+                        .truncate()
+                        .transition(rune::Transition::none()),
+                )
+                .child(
+                    el().grow(1.)
+                        .h(1.)
+                        .fill(paint(g::LINE))
+                        .transition(rune::Transition::none()),
                 );
-            if waiting_count > 0 {
-                heading = heading
-                    .child(el().grow(1.).transition(rune::Transition::none()))
-                    .child(
-                        mono(waiting_count.to_string(), 11., g::SIGNAL)
-                            .transition(rune::Transition::none()),
-                    );
+            if count > 0 {
+                heading = heading.child(
+                    g::display_count(count, tone)
+                        .key(format!("section-count-{rank}"))
+                        .transition(rune::Transition::none()),
+                );
             }
             contents = contents.child(if rail {
                 if waiting_count > 0 {
@@ -688,19 +714,24 @@ fn sidebar(s: &State, compact: bool, rail: bool) -> El {
         let next = queue_project(r);
         if !rail && group.as_ref() != Some(&next) && (!next.0 || group.is_some()) {
             let first = group.is_none();
+            let key = format!("queue-project-{rank}-{next:?}");
+            let mut heading = row()
+                .key(&key)
+                .transition(rune::Transition::none())
+                .h(if first { 26. } else { 32. })
+                .pt(if first { 0. } else { 8. })
+                .gap(15.)
+                .center_y()
+                .px(SIDEBAR_ITEM_PADDING);
+            if let Some(glyph) = row_project_glyph(r) {
+                heading = heading.child(glyph.key(format!("{key}-glyph")));
+            }
             contents = contents.child(
-                row()
-                    .key(format!("queue-project-{rank}-{next:?}"))
-                    .transition(rune::Transition::none())
-                    .h(if first { 26. } else { 32. })
-                    .pt(if first { 0. } else { 8. })
-                    .center_y()
-                    .px(SIDEBAR_ITEM_PADDING)
-                    .child(
-                        mono(queue_project_label(r), 10.5, MUTED)
-                            .font(TextStyle::new(10.5, 400.).mono().tracking(0.7))
-                            .truncate(),
-                    ),
+                heading.child(
+                    label(queue_project_label(r), 12., 600., BLUE)
+                        .help(queue_project_label(r))
+                        .truncate(),
+                ),
             );
             group = Some(next);
         }
@@ -739,13 +770,48 @@ fn sidebar(s: &State, compact: bool, rail: bool) -> El {
                     State::hidden_view,
                 )
             } else {
-                control("hidden-toggle", archived, hidden, State::hidden_view)
-                    .px(SIDEBAR_ITEM_PADDING)
-            }),
+                control_face(
+                    "hidden-toggle",
+                    archived,
+                    hidden,
+                    row()
+                        .center_y()
+                        .gap(6.)
+                        .child(label(
+                            archived,
+                            12.5,
+                            500.,
+                            if hidden { BLUE } else { g::BODY },
+                        ))
+                        .child(mono("X", 11., MUTED)),
+                    State::hidden_view,
+                )
+                .help(format!("{archived} (Shift-X)"))
+                .px(SIDEBAR_ITEM_PADDING)
+            })
+            .child(el().grow(1.).transition(rune::Transition::none()))
+            .children((!hidden && !rail).then(|| {
+                let action = if s.include_settled {
+                    "Hide settled messages"
+                } else {
+                    "Include settled messages"
+                };
+                icon_control(
+                    "settled-filter",
+                    action,
+                    "M2 3h12M4 7h8M6.5 11h3",
+                    s.include_settled,
+                    State::toggle_settled,
+                )
+                .transition(rune::Transition::none())
+                .checked(s.include_settled)
+                .help(format!("{action} (Shift-H)"))
+            })),
     )
 }
 fn sidekick_toggle(s: &State) -> El {
-    let target = projects::sidekick_open_name(s).map(|name| format!("Open {name} in sidekick"));
+    let target = projects::sidekick_open_name(s)
+        .map(|name| format!("Open {} in sidekick", g::session_title(name)));
     icon_control_tx(
         "open-session",
         if sidekick::visible(s) {
@@ -820,6 +886,10 @@ fn thread_actions(s: &State, r: &Value) -> El {
     }
 }
 
+fn row_project_glyph(row: &Value) -> Option<El> {
+    project_glyph(field(&row["projects"][0], "path"))
+}
+
 fn reader_context(s: &State, r: &Value, leading: El) -> El {
     let project = project(r);
     let waiting = is_waiting(s, r);
@@ -853,6 +923,9 @@ fn reader_context(s: &State, r: &Value, leading: El) -> El {
         .child(label(kind, 11.5, 550., kind_tone).key("reader-context-kind"));
     if !project.is_empty() {
         context = context.child(mono("·", 11., MUTED));
+        if let Some(glyph) = row_project_glyph(r) {
+            context = context.child(glyph.key("reader-context-project-glyph"));
+        }
     }
     if local_project_path(r).is_some() {
         let link = label(project, 12., 500., BLUE)
@@ -863,7 +936,7 @@ fn reader_context(s: &State, r: &Value, leading: El) -> El {
             .role("link")
             .focusable(true)
             .press_on_return()
-            .focus_ring(2., 2., paint(BLUE))
+            .focus_ring(g::FOCUS_WIDTH, 2., g::paint(g::FOCUS))
             .on_press(State::visit_linked_project);
         context = context.child(link);
     } else if !project.is_empty() {
@@ -892,7 +965,7 @@ fn reader_identity(s: &State, r: &Value, identity: &Identity, leading: bool) -> 
             .role("link")
             .focusable(true)
             .press_on_return()
-            .focus_ring(2., 2., paint(BLUE))
+            .focus_ring(g::FOCUS_WIDTH, 2., g::paint(g::FOCUS))
             .on_press(State::visit_linked_session)
     } else {
         name.help(identity.session_description())
@@ -901,7 +974,7 @@ fn reader_identity(s: &State, r: &Value, identity: &Identity, leading: bool) -> 
         .key("reader-identity")
         .min_w(140.)
         .shrink()
-        .gap(5.)
+        .gap(4.)
         .center_y()
         .child(session_icon(identity, leading).key("reader-session-icon"))
         .child(name)
@@ -920,7 +993,7 @@ fn reader_identity(s: &State, r: &Value, identity: &Identity, leading: bool) -> 
         )
         .child(source_icon(identity).key("reader-source-icon"))
         .child(
-            mono(&identity.host, 11., g::META)
+            label(crate::ui::session_host::reader_label(field(r, "sessionID"), &identity.host), 11., 550., g::SECONDARY)
                 .key("reader-host-name")
                 .min_w(36.)
                 .max_w(112.)
@@ -962,7 +1035,11 @@ fn reader(s: &State, cx: &mut Cx<State>, compact: bool) -> El {
         if s.queue().is_empty() {
             return reader_surface(empty_queue(s));
         }
-        return reader_surface(empty_panel("Select a message", ""));
+        return reader_surface(empty_panel_with_mark(
+            "Select a message",
+            "",
+            brand_mark("empty-reader-brand", 34., g::SECONDARY),
+        ));
     };
     let identity = Identity::from_row(r);
     let width = cx.window_size().0;
@@ -1107,7 +1184,7 @@ fn reader(s: &State, cx: &mut Cx<State>, compact: bool) -> El {
                 .role("region")
                 .label("Thread content")
                 .focusable(true)
-                .focus_ring(2., 0., paint(BLUE))
+                .focus_ring(g::FOCUS_WIDTH, 0., g::paint(g::FOCUS))
                 .on_focus_change(|s: &mut State, focused, _| s.reading = focused)
                 .grow(1.)
                 .min_h(0.)
@@ -1126,8 +1203,8 @@ fn snooze_menu(s: &State, index: usize, reduced: bool, anchor: &str, compact: bo
         .py(6.)
         .gap(2.)
         .anchored_fit(anchor, Side::Bottom, Align::End, 6.)
-        .fill(paint(g::SELECTED))
-        .radius(10.)
+        .fill(paint(PANEL))
+        .radius(5.)
         .border(1., paint(g::POPOVER_BORDER))
         .shadow(
             12.,
@@ -1173,10 +1250,10 @@ fn snooze_menu(s: &State, index: usize, reduced: bool, anchor: &str, compact: bo
                 .center_y()
                 .px(9.)
                 .gap(6.)
-                .radius(6.)
-                .fill(paint(if index == i { g::SEGMENT } else { g::SELECTED }))
+                .radius(4.)
+                .fill(paint(if index == i { g::SEGMENT } else { PANEL }))
                 .hover_fill(paint(g::SEGMENT))
-                .focus_ring(2., 0., paint(BLUE))
+                .focus_ring(g::FOCUS_WIDTH, 0., g::paint(g::FOCUS))
                 .child(label(*name, 13., 500., INK))
                 .child(el().grow(1.))
                 .child(mono(time, 11., MUTED))
@@ -1218,7 +1295,8 @@ fn legend(s: &State, width: f32, compact: bool) -> El {
         .px(12.)
         .gap(14.)
         .fill(paint(QUEUE))
-        .child(mono(mode, 10.5, BLUE));
+        .border_sides([1., 0., 0., 0.], paint(RULE))
+        .child(g::caption(mode, BLUE));
     let modal = s.close_prompt || s.help || s.snooze.is_some() || projects::work::menu_open(s);
     let pinned = !embedded && !s.editing && !s.selecting_text && !s.leader && !modal;
     let keys = || {
@@ -1251,6 +1329,8 @@ fn legend(s: &State, width: f32, compact: bool) -> El {
     } else {
         &s.stale
     };
+    let status_copy = g::system_copy(status);
+    let status = status_copy.as_str();
     let notice = (!embedded && !status.is_empty() && !modal && !s.leader).then(|| {
         let mut line = row().h(24.).min_w(0.).grow(1.).center_y().gap(6.);
         if !contextual_reason {
@@ -1335,7 +1415,7 @@ fn legend(s: &State, width: f32, compact: bool) -> El {
         if key == "o / ⌘]"
             && let Some(name) = projects::sidekick_open_name(s)
         {
-            hint = hint.help(format!("Open {name} in sidekick"));
+            hint = hint.help(format!("Open {} in sidekick", g::session_title(name)));
         }
         bar = bar.child(hint);
     }
@@ -1408,6 +1488,7 @@ pub(crate) fn sidebar_split(s: &State, width: f32, queue: El, reader: El) -> El 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     g::use_system_appearance(cx.system_dark());
     cx.foreground(paint(g::BODY));
+    cx.focus_ring(g::FOCUS_WIDTH, 2., paint(g::FOCUS));
     let width = cx.window_size().0;
     let sidekick_layout = sidekick::layout(s, width);
     let compact = if s.show_projects {
@@ -1488,9 +1569,12 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                 return false;
             }
             s.notice.clear();
-            approvals::preview_key(s, e, tx, compact) || keyboard::send_chord(s, e, compact)
+            keyboard::workspace_chord(s, e, tx)
+                || approvals::preview_key(s, e, tx, compact)
+                || keyboard::send_chord(s, e, compact)
         })
         .on_window_focus(|s: &mut State, focused, tx| {
+            s.window_focused = focused;
             crate::sidekick_terminal::window_focus(s, focused);
             if focused {
                 if !sidekick::embedded_focus(s, tx) {
@@ -1526,35 +1610,43 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             .key("keys")
             .role("dialog")
             .label("Keyboard shortcuts")
-            .w((width - 32.).min(380.))
+            .w((width - 32.).min(432.))
             .padding(14.)
             .gap(8.)
             .anchored_fit("keyboard-legend", Side::Top, Align::End, 5.)
             .fill(paint(g::CARD))
-            .radius(9.)
-            .border(1., paint(RULE))
+            .radius(6.)
+            .border(1., paint(g::POPOVER_BORDER))
             .shadow(5., 16., rune::Color::BLACK.alpha(0.14))
             .modal(true, |s: &mut State| s.help = false)
             .key_layer(move |s, e, tx| keyboard::key(s, e, tx, compact))
             .child(label("Keyboard shortcuts", 16., 630., INK));
         let mut list = col()
             .key("keys-scroll")
+            .w_full()
             .h((cx.window_size().1 - 150.).clamp(90., 460.))
             .gap(5.)
             .scroll(Default::default());
         for (section, bindings) in keyboard::reference(s, compact) {
-            list = list.child(row().pt(8.).child(mono(section, 10.5, MUTED)));
+            list = list.child(
+                row()
+                    .pt(8.)
+                    .gap(8.)
+                    .center_y()
+                    .child(g::caption(section, BLUE))
+                    .child(el().grow(1.).h(1.).fill(paint(g::LINE))),
+            );
             for (binding, name) in bindings {
                 list = list.child(
                     row()
-                        .center_y()
-                        .gap(8.)
+                        .w_full()
+                        .gap(10.)
                         .child(if binding.contains('↩') {
-                            g::key_label(binding, BLUE).w(94.)
+                            g::key_label(binding, BLUE).w(124.).wrap()
                         } else {
-                            mono(binding, 11.5, BLUE).w(94.)
+                            mono(binding, 11.5, BLUE).w(124.).wrap()
                         })
-                        .child(label(name, 13., 450., INK).wrap()),
+                        .child(label(name, 13., 450., INK).min_w(0.).grow(1.).wrap()),
                 );
             }
         }
@@ -1579,7 +1671,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             "Close window"
         };
         let dialog=col().key("unsaved-dialog").role("dialog").label("Unsaved edits")
-            .padding(22.).gap(14.).w(340.).radius(12.).fill(paint(g::CARD)).border(1.,paint(RULE))
+            .padding(20.).gap(14.).w(340.).radius(6.).fill(paint(g::CARD)).border(1.,paint(RULE))
             .shadow(8.,30.,rune::Color::BLACK.alpha(0.20))
             .modal(false,|s:&mut State|s.close_prompt=false)
             .key_layer(move |s,e,tx|keyboard::key(s,e,tx,compact))
@@ -1587,8 +1679,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             .child(label(if quit { "Some edits have not been saved. Quitting discards those changes." } else { "Some edits have not been saved. Closing hides the window; you can return to your edits." },14.,450.,MUTED).wrap())
             .child(row().gap(8.).child(control("keep-editing","Keep editing",true,|s|s.close_prompt=false))
                 .child(row().padding(7.).role("button").key("discard-close").label(action).focusable(true).press_on_return()
-                    .focus_ring(2.,2.,paint(BLUE))
-                    .child(label(action,13.,520.,INK)).on_press(move |s: &mut State, tx: &mut rune::Tx|{s.close_prompt=false; if quit {tx.quit()} else {tx.close_window()}})));
+                    .focus_ring(g::FOCUS_WIDTH, 2., g::paint(g::FOCUS))
+                    .child(label(action,13.,520.,if quit {g::DANGER} else {INK})).on_press(move |s: &mut State, tx: &mut rune::Tx|{s.close_prompt=false; if quit {tx.quit()} else {tx.close_window()}})));
         root = root.child(
             col()
                 .absolute(0., 0.)

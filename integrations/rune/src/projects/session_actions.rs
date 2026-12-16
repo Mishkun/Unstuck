@@ -94,17 +94,26 @@ pub(super) fn captain_check_pending(p: &Projects) -> bool {
 
 pub(super) fn captain_notice(p: &Projects) -> &str {
     if captain_check_pending(p) {
-        return "Checking the project’s captain…";
+        return "Checking the project’s Stream…";
     }
     match current_captain_detail(p).map(|detail| &detail.captain) {
         Some(Captain::Unavailable {
             reason: Some(reason),
         }) => reason,
-        Some(Captain::None) => "This project has no linked captain.",
+        Some(Captain::None) => "This project has no linked Stream.",
         Some(Captain::Ambiguous) => {
-            "Multiple eligible captains. Choose a session in Sessions to write directly."
+            "More than one Stream is linked. Choose a session to write directly."
         }
-        _ => "The project captain could not be verified. Refresh Projects to check again.",
+        _ => "Couldn’t verify Stream. Refresh Projects to check again.",
+    }
+}
+
+pub(super) fn stream_notice(p: &Projects) -> String {
+    match captain_notice(p) {
+        "The captain’s session host could not be verified." => {
+            "Couldn’t verify the Stream session’s host. Refresh Projects to check again.".into()
+        }
+        reason => g::system_copy(reason),
     }
 }
 
@@ -248,6 +257,7 @@ pub fn receive_followup(s: &mut State, id: u64, result: Result<Value, String>, u
             );
         }
         Err(e) => {
+            let e = g::system_copy(&e);
             d.unknown = unknown;
             d.message = Some(if unknown {
                 format!(
@@ -269,27 +279,26 @@ pub(super) fn composer(s: &State, cx: &Cx<State>) -> El {
         .as_ref()
         .and_then(|d| d.main_session_id.as_ref())
         == Some(&key.1);
-    let mut to = if s.projects.tab == Tab::Tasks {
-        let name = session.name();
+    let name = session.display_name();
+    let stream = g::system_copy("Captain");
+    let to = if s.projects.tab == Tab::Tasks {
         let title = name
-            .strip_prefix("Captain:")
+            .strip_prefix("Stream:")
+            .or_else(|| name.strip_prefix("Stream ·"))
             .or_else(|| name.strip_prefix("Captain ·"))
-            .unwrap_or(name)
-            .trim_start();
-        if title.is_empty() || title == "Captain" {
-            "Captain".into()
+            .unwrap_or(&name)
+            .trim();
+        if title.is_empty() || matches!(title, "Stream" | "Captain") {
+            stream
         } else {
-            format!("Captain · {title}")
+            format!("{stream} · {title}")
         }
     } else if main {
-        format!("Main · {}", session.name())
+        format!("Main · {name}")
     } else {
-        session.name().to_owned()
+        name.clone()
     };
-    if let Some(host) = session.remote_host() {
-        to.push_str(" · ");
-        to.push_str(&host);
-    }
+    let host = crate::ui::session_host::label(&session.id);
     let empty = Draft::default();
     let d = s
         .projects
@@ -303,10 +312,11 @@ pub(super) fn composer(s: &State, cx: &Cx<State>) -> El {
     let change_key = key.clone();
     let field = text_input(&d.text, TextStyle::new(14., 400.).lh(22.))
         .key(field_key(s.projects.tab, &key.1))
+        .no_focus_ring()
         .label("Session follow-up draft")
         .placeholder(
             if s.projects.tab == Tab::Tasks {
-                "Follow up to captain…"
+                "Follow up to Stream…"
             } else {
                 "Follow up, or drop and paste images here"
             },
@@ -375,12 +385,18 @@ pub(super) fn composer(s: &State, cx: &Cx<State>) -> El {
                     text(image["name"].as_str().unwrap_or("Image"))
                         .font(TextStyle::new(12.5, 400.))
                         .color(paint(SECONDARY))
+                        .grow(1.)
+                        .min_w(0.)
                         .truncate(),
                 )
                 .child(
-                    button(format!("project-image-remove-{index}"), "Remove", false)
-                        .disabled(blocked)
-                        .on_press(move |s: &mut State| {
+                    crate::ui::icon_control_tx(
+                        &format!("project-image-remove-{index}"),
+                        "Remove image",
+                        "M4 4 12 12M12 4 4 12",
+                        false,
+                        !blocked,
+                        move |s: &mut State, _| {
                             if let Some(d) = s.projects.session_actions.drafts.get_mut(&remove_key)
                             {
                                 if index < d.images.len() {
@@ -388,7 +404,9 @@ pub(super) fn composer(s: &State, cx: &Cx<State>) -> El {
                                     changed(d);
                                 }
                             }
-                        }),
+                        },
+                    )
+                    .radius(4.),
                 ),
         );
     }
@@ -409,15 +427,23 @@ pub(super) fn composer(s: &State, cx: &Cx<State>) -> El {
             )
             .child(content.grid_cell(0));
     }
-    let mut feedback = row().min_w(0.).grow(1.).center_y().justify_end().gap(6.);
+    let mut feedback = row()
+        .min_w(0.)
+        .grow(1.)
+        .h_full()
+        .center_y()
+        .justify_end()
+        .gap(6.);
     if let Some(message) = &d.message {
         feedback = feedback.child(
             text(message)
                 .key("project-followup-delivery")
-                .font(TextStyle::new(12.5, 400.).lh(18.))
-                .color(paint(SECONDARY))
+                .font(TextStyle::new(12., 450.).lh(18.))
+                .color(paint(if d.unknown { g::SIGNAL } else { SECONDARY }))
+                .shrink()
+                .min_w(0.)
                 .truncate()
-                .help(message)
+                .help_when_truncated(message)
                 .role("status"),
         );
     }
@@ -435,32 +461,28 @@ pub(super) fn composer(s: &State, cx: &Cx<State>) -> El {
                 }),
         );
     }
-    let text_style = TextStyle::new(12.5, 400.).lh(18.);
     let width = cx.window_size().0;
-    let pane = if width < 740. {
-        width
-    } else {
-        width - crate::ui::sidebar_width(s, width)
-    };
-    let mut recipient = row()
+    let pane = crate::ui::reader_width(s, width, width < 740.);
+    let recipient = row()
         .center_y()
         .gap(6.)
         .shrink()
+        .max_w(pane * 0.56)
         .min_w(0.)
-        .child(text("To").font(text_style).color(paint(SECONDARY)))
-        .child(crate::ui::session_mosaic(&session.id, session.name()))
+        .child(g::caption("TO", g::META))
+        .child(g::caption(&host, g::SECONDARY).key("project-followup-host"))
+        .child(crate::ui::session_mosaic(&session.id, &name))
         .child(
             text(&to)
                 .key("project-followup-recipient")
                 .label(&to)
-                .help(&to)
-                .font(TextStyle::new(12.5, 500.).lh(18.))
+                .help(format!("{to} · {host}"))
+                .font(TextStyle::new(13., 530.).lh(18.))
                 .color(paint(TITLE))
+                .shrink()
+                .min_w(0.)
                 .truncate(),
         );
-    if d.message.is_some() {
-        recipient = recipient.max_w(pane * 0.41);
-    }
     let disabled = blocked || (d.text.text.trim().is_empty() && d.images.is_empty());
     // Keep unavailable tools focusable. If Rune moves focus to the previous
     // session row while sending/importing, that would change the recipient.
@@ -472,6 +494,8 @@ pub(super) fn composer(s: &State, cx: &Cx<State>) -> El {
         !disabled,
     )
     .key("project-followup-send")
+    .radius(4.)
+    .frame_motion(rune::Anim::INSTANT)
     .aria_disabled(disabled);
     if !disabled {
         let fill = paint(PRIMARY);
@@ -483,7 +507,14 @@ pub(super) fn composer(s: &State, cx: &Cx<State>) -> El {
                 send_followup(s);
             });
     }
-    shell("project-followup-shell", s.editing && !blocked, 12., 10.)
+    shell(
+        "project-followup-shell",
+        s.editing && d.text.focused && !blocked,
+        s.focus_motion_active(),
+        12.,
+        10.,
+        cx,
+    )
         .gap(4.)
         .drop_feedback(|s: &State, info: &DropInfo| {
             let available =
@@ -648,7 +679,7 @@ pub fn receive_images(s: &mut State, id: u64, result: Result<Value, String>) {
                 d.message = Some("Image import returned an invalid response.".into());
             }
         }
-        Err(e) => d.message = Some(format!("Could not attach images: {e}")),
+        Err(e) => d.message = Some(format!("Could not attach images: {}", g::system_copy(&e))),
     }
 }
 
@@ -809,10 +840,11 @@ mod tests {
         ui.update(|s, _| receive_followup(s, rpc, Ok(json!({"status":"admitted"})), false));
         ui.frame(0.);
         assert!(!followup_unsaved(&ui.state));
-        assert!(ui.elements().iter().any(|e| e
-            .text
-            .as_deref()
-            .is_some_and(|s| s.starts_with("Delivered · "))));
+        assert!(ui.elements().iter().any(|e| {
+            e.text
+                .as_deref()
+                .is_some_and(|s| s.starts_with("Delivered · "))
+        }));
     }
 
     #[test]
@@ -966,6 +998,11 @@ mod tests {
         rt.update(|_, tx| tx.focus("project-followup-demo:ses_builder", false));
         rt.frame(0.);
         assert!(rt.state.editing);
+        let shell = rt.elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("project-followup-shell"))
+            .unwrap();
+        assert_eq!(shell.border_color, Some(paint(g::FOCUS)));
         assert_eq!(positions(&rt), before);
         rt.update(|s, _| {
             let key = target(s).unwrap();

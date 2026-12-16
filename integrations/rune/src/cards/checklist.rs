@@ -210,10 +210,10 @@ pub(super) fn recovery_view(row: &Value, e: &Editor) -> Option<El> {
                     )
                     .role("link")
                     .label(recovery.link)
-                    .help(&e.status)
+                    .help(g::system_copy(&e.status))
                     .focusable(true)
                     .press_on_return()
-                    .focus_ring(2., 2., blue())
+                    .focus_ring(g::FOCUS_WIDTH, 2., g::paint(g::FOCUS))
                     .disabled(!recovery_ready(e))
                     .on_press(move |s: &mut State| keyboard::action(s, recovery.token)),
             ),
@@ -278,31 +278,29 @@ pub(super) fn checklist_view(
             .mt(14.)
             .gap(8.)
             .child(
-                text(result_label.as_deref().unwrap_or(""))
-                    .key("checklist-result")
-                    .font(TextStyle::new(12., 500.))
-                    .color(paint(
-                        if result_label
-                            .as_deref()
-                            .is_some_and(|label| label.starts_with('✓'))
-                        {
-                            OK
-                        } else {
-                            META
-                        },
-                    )),
+                caption(
+                    result_label.as_deref().unwrap_or(""),
+                    match result.as_ref().map(|reply| str_at(reply, "status")) {
+                        Some("admitted") => OK,
+                        Some("pending") => SIGNAL,
+                        Some(_) => DANGER,
+                        None => META,
+                    },
+                )
+                .h(15.)
+                .key("checklist-result"),
             )
             .child(rune::el().grow(1.))
             .child(
-                mono(
+                caption(
                     if loading {
-                        "Loading…".into()
+                        "Loading…".to_owned()
                     } else {
                         format!("{resolved}/{}", steps.len())
                     },
-                    11.,
                     META,
                 )
+                .h(15.)
                 .key("checklist-count")
                 .role("status")
                 .label(if loading {
@@ -331,10 +329,10 @@ pub(super) fn checklist_view(
     let mut list = col()
         .key("checklist-steps")
         .w_full()
-        .border(1., line())
-        .radius(10.)
-        .clip_rounded(10.)
-        .fill(paint(CARD));
+        .border(1., paint(HAIR))
+        .radius(4.)
+        .clip_rounded(4.)
+        .fill(paint(PANEL));
     for (i, step) in steps.iter().enumerate() {
         let target = id.to_owned();
         let focus = id.to_owned();
@@ -360,7 +358,7 @@ pub(super) fn checklist_view(
         let unable_step = step.id.clone();
         let undo_unable = step.state == "unable";
         if i > 0 {
-            list = list.child(rune::el().h(1.).mx(12.).fill(paint(HAIR)));
+            list = list.child(rune::el().h(1.).ml(44.).mr(12.).fill(paint(HAIR)));
         }
         if closed {
             let glyph = rune::el()
@@ -392,7 +390,7 @@ pub(super) fn checklist_view(
                     .center_y()
                     .child(rune::el().size(28., 28.).center().child(glyph))
                     .child(labels)
-                    .child(mono(state, 11., tone)),
+                    .child(caption(state, tone)),
             );
             continue;
         }
@@ -421,7 +419,7 @@ pub(super) fn checklist_view(
                 .center_y()
                 .px(10.)
                 .gap(6.)
-                .fill(paint(if i == selected { SELECTED } else { CLEAR }))
+                .fill(paint(if i == selected { SEGMENT } else { CLEAR }))
                 .child(
                     icon_button(
                         &format!("{state}; mark {next}"),
@@ -546,6 +544,7 @@ fn icon_button(
         .center()
         .border(0., line())
         .fill(paint(CLEAR))
+        .hover_fill(paint(SELECTED))
 }
 
 fn note_view(step: &Step, e: &Editor, id: &str, i: usize, loading: bool, disabled: bool) -> El {
@@ -576,9 +575,9 @@ fn note_view(step: &Step, e: &Editor, id: &str, i: usize, loading: bool, disable
             .key(format!("save-step-{}", step.id))
             .w(90.)
             .help(if failed {
-                &e.status
+                g::system_copy(&e.status)
             } else {
-                "Save this step privately; nothing is sent."
+                "Save this step privately; nothing is sent.".to_owned()
             }),
         );
     let target = id.to_owned();
@@ -592,6 +591,7 @@ fn note_view(step: &Step, e: &Editor, id: &str, i: usize, loading: bool, disable
         .gap(8.)
         .px(12.)
         .pb(10.)
+        .fill(paint(PANEL))
         .child(
             text_input(&step.note, TextStyle::new(13., 400.).lh(20.))
                 .key(format!("step-note-{}", step.id))
@@ -616,11 +616,12 @@ fn note_view(step: &Step, e: &Editor, id: &str, i: usize, loading: bool, disable
                 .px(12.)
                 .py(8.)
                 .border(1., line())
-                .radius(7.)
+                .radius(4.)
                 .fill(paint(WELL))
                 .color(ink())
-                .caret_color(blue())
-                .focus_ring(2., 2., blue())
+                .caret_color(accent())
+                .selection_color(accent().alpha(0.26))
+                .focus_ring(g::FOCUS_WIDTH, 2., g::paint(g::FOCUS))
                 .disabled(disabled)
                 .read_only(disabled)
                 .on_edit(move |s: &mut State| &mut entry(s, &target).steps[i].note)

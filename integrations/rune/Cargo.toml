@@ -15,6 +15,7 @@ sha2 = "0.10"
 base64 = "0.22"
 pulldown-cmark = { version = "0.13", default-features = false }
 unicode-segmentation = "1"
+icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
 
 # Browser and terminal share opencode-rune's exact Rune revision. See RUNTIME.md.
 browser-pane = { git = "https://github.com/anomalyco/opencode-rune", rev = "440003f2e584c0ec102660383bc36085def5411e", features = ["engine"] }

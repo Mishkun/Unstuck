@@ -2626,6 +2626,7 @@ dependencies = [
  "blake3",
  "browser-pane",
  "chrono",
+ "icu_normalizer",
  "libc",
  "opencode-feature-terminal-surface",
  "opencode-kernel",

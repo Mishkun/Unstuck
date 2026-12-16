@@ -1,5 +1,5 @@
 use super::*;
-use rune::Tx;
+use rune::{row, Tx};
 
 #[derive(Default)]
 pub(super) struct History {
@@ -160,7 +160,12 @@ pub(super) fn receive(s: &mut State, id: u64, result: Result<Value, String>) {
                 .filter(|cursor| Some(cursor) != open.cursor.as_ref());
             open.error = None;
         }
-        Err(error) => open.error = Some(format!("Could not load history: {error}")),
+        Err(error) => {
+            open.error = Some(format!(
+                "Could not load history: {}",
+                g::system_copy(&error)
+            ))
+        }
     }
 }
 
@@ -188,7 +193,10 @@ pub(super) fn resolve_target(s: &mut State, tx: &mut Tx) {
             && let Some(error) = &s.projects.list_error
         {
             s.projects.history.target = None;
-            s.notice = format!("Could not find the source session: {error}");
+            s.notice = format!(
+                "Could not find the source session: {}",
+                g::system_copy(error)
+            );
         }
         return;
     }
@@ -210,7 +218,10 @@ pub(super) fn resolve_target(s: &mut State, tx: &mut Tx) {
     } else if s.projects.detail_request.is_none() {
         s.projects.history.target = None;
         s.notice = if let Some(error) = &s.projects.detail_error {
-            format!("Could not find the source session: {error}")
+            format!(
+                "Could not find the source session: {}",
+                g::system_copy(error)
+            )
         } else {
             "The source session is not listed in this project.".into()
         };
@@ -227,15 +238,17 @@ pub(super) fn view(p: &Projects, id: &str) -> Option<El> {
         .key(format!("project-history-{id}"))
         .min_w(0.)
         .gap(8.)
-        .px(10.)
+        .px(12.)
         .py(8.)
-        .ml(28.)
-        .radius(6.)
-        .fill(paint(CARD))
-        .border(1., paint(LINE));
+        .ml(36.)
+        .mr(8.)
+        .mb(4.)
+        .radius(4.)
+        .fill(paint(g::BASE))
+        .border(1., paint(g::HAIR));
     let retry = open.error.is_some();
     if let Some(error) = &open.error {
-        panel = panel.child(small(error));
+        panel = panel.child(small(error).color(paint(g::DANGER)));
     }
     let loading = open.request.is_some();
     if retry || open.cursor.is_some() {
@@ -272,9 +285,22 @@ pub(super) fn view(p: &Projects, id: &str) -> Option<El> {
             col()
                 .key(format!("project-history-item-{id}-{}", item.id))
                 .min_w(0.)
-                .gap(2.)
-                .child(small(format!("{role} · {time}")))
-                .child(text(&item.text).color(paint(BODY)).wrap_anywhere()),
+                .gap(3.)
+                .pb(8.)
+                .child(
+                    row()
+                        .gap(8.)
+                        .center_y()
+                        .child(g::caption(role.to_uppercase(), g::SECONDARY))
+                        .child(el().grow(1.).h(1.).fill(paint(g::HAIR)).a11y_hidden())
+                        .child(g::mono(time, 11., g::META).truncate()),
+                )
+                .child(
+                    text(&item.text)
+                        .font(TextStyle::new(13., 400.).lh(20.))
+                        .color(paint(BODY))
+                        .wrap_anywhere(),
+                ),
         );
     }
     Some(panel)
@@ -454,18 +480,17 @@ mod tests {
         );
         super::super::tests::press(&mut rt, Key::Enter);
         assert!(rt.state.notice.is_empty());
-        assert!(
-            rt.state
-                .projects
-                .history
-                .opened
-                .as_ref()
-                .unwrap()
-                .error
-                .as_deref()
-                .unwrap()
-                .contains("Offline")
-        );
+        assert!(rt
+            .state
+            .projects
+            .history
+            .opened
+            .as_ref()
+            .unwrap()
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("Offline"));
         assert!(rt.find(&format!("project-history-more-{LOCAL}")).is_some());
         rt.update(|s, tx| keyboard::focus(s, keyboard::session_key(LOCAL), tx));
         rt.frame(0.);

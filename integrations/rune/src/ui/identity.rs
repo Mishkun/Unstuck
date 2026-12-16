@@ -48,7 +48,7 @@ impl Identity {
             name: if name.is_empty() {
                 "Untitled session".into()
             } else {
-                name.into()
+                g::session_title(name)
             },
         }
     }
@@ -123,10 +123,7 @@ pub(super) fn session_icon(identity: &Identity, leading: bool) -> El {
     // Keep the five pixels crisp at 1× and 2×. The surrounding slot matches
     // the host glyph; the smaller filled mark has comparable optical weight.
     let cell = 2.;
-    let mut mark = el()
-        .size(10., 10.)
-        .fill(paint(g::NEUTRAL_BADGE))
-        .clip_rounded(cell);
+    let mut mark = el().size(10., 10.).fill(paint(g::NEUTRAL_BADGE));
     // Mirrored 5×5 identicon. Geometry conveys identity independently of color.
     for y in 0..5 {
         for x in 0..5 {
@@ -135,7 +132,7 @@ pub(super) fn session_icon(identity: &Identity, leading: bool) -> El {
                 mark = mark.child(
                     el().absolute(x as f32 * cell, y as f32 * cell)
                         .size(cell, cell)
-                        .fill(paint(MUTED)),
+                        .fill(paint(g::SECONDARY)),
                 );
             }
         }

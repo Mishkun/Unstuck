@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::graphite::{
-    mono, paint, ACCENT, BODY, CARD, DANGER, DISABLED, HAIR, LINE, META, OFF, PANEL, PRIMARY,
-    SECONDARY, SELECTED, TITLE, WELL,
+    self as g, caption, mono, paint, ACCENT, BODY, DANGER, DISABLED, HAIR, LINE, META, OFF, PANEL,
+    PRIMARY, SECONDARY, SEGMENT, SELECTED, TITLE, WELL,
 };
 use crate::ui::State;
 use rune::{col, row, text, text_input, Color, Cx, El, TextEdit, TextStyle, Tx};
@@ -569,7 +569,10 @@ fn try_dispatch_to(
         mutation,
         step: params["stepID"].as_str().map(str::to_owned),
     };
-    if matches!(method, "reply" | "acknowledge" | "checklist.set" | "evidence.open") {
+    if matches!(
+        method,
+        "reply" | "acknowledge" | "checklist.set" | "evidence.open"
+    ) {
         params["expectedRevision"] = json!(e.revision);
     }
     let checklist_intent = (method == "checklist.send").then(|| {
@@ -1188,6 +1191,7 @@ pub fn received(s: &mut State, id: u64, method: &str, result: Result<Value, Stri
         }
         "images.open" => e.status = "Image preview opened.".into(),
         "review.open" => e.status = "Review opened in your browser.".into(),
+        "evidence.open" if result["revealed"] == true => e.status = "Selected in Finder.".into(),
         "evidence.open" => e.status = "Evidence opened in its viewer.".into(),
         "draft.get" => {
             e.loaded = true;
@@ -1211,9 +1215,7 @@ pub fn received(s: &mut State, id: u64, method: &str, result: Result<Value, Stri
             row["disposition"] = json!(disposition);
         }
     }
-    if matches!(method, "draft.save" | "images.import")
-        || (method == "reply" && !e.settled)
-    {
+    if matches!(method, "draft.save" | "images.import") || (method == "reply" && !e.settled) {
         autosave(s, &p.target);
     }
     if p.mutation
@@ -1248,7 +1250,7 @@ pub fn received_failure(s: &mut State, id: u64, method: &str, message: String, o
 fn ink() -> Color {
     paint(BODY)
 }
-fn blue() -> Color {
+fn accent() -> Color {
     paint(ACCENT)
 }
 fn line() -> Color {
@@ -1312,11 +1314,49 @@ fn heading(value: &str) -> El {
         .color(paint(TITLE))
         .wrap()
 }
+fn can_reveal(row: &Value, evidence: &Value) -> bool {
+    matches!(str_at(evidence, "kind"), "image" | "video")
+        && str_at(evidence, "source").starts_with('/')
+        && serde_json::from_str::<[String; 3]>(str_at(row, "id"))
+            .is_ok_and(|[host, kind, _]| host == "local" && kind == "message")
+}
+
+fn evidence_view(owner: &Value, index: usize, evidence: &Value, disabled: bool) -> El {
+    let panel = col()
+        .key(format!("evidence-{index}"))
+        .w_full()
+        .min_w(0.)
+        .gap(6.)
+        .padding(12.)
+        .fill(paint(PANEL))
+        .border(1., paint(HAIR))
+        .radius(4.)
+        .child(heading(str_at(evidence, "caption")))
+        .child(caption(str_at(evidence, "kind").to_uppercase(), META))
+        .child(
+            mono(str_at(evidence, "source"), 12., SECONDARY)
+                .wrap_anywhere()
+                .selectable(true),
+        )
+        .child(open_evidence_button(index, disabled).key(format!("card-evidence-{index}")));
+    if !can_reveal(owner, evidence) {
+        return panel;
+    }
+    panel.child(button("Show in Finder", disabled, move |s| {
+        if let Some(row) = s.selected_row() {
+            dispatch(s, "evidence.open", json!({"messageID":row["id"], "index":index, "reveal":true}), true);
+        }
+    }).key(format!("card-finder-{index}")))
+}
+
 fn open_evidence_button(index: usize, disabled: bool) -> El {
     button_style(
         "Open evidence",
-        text("Open evidence").font(TextStyle::new(12.5, 500.)),
+        text("Open evidence")
+            .font(TextStyle::new(12.5, 500.))
+            .color(paint(if disabled { OFF } else { ACCENT })),
     )
+    .hover_fill(paint(SELECTED))
     .disabled(disabled)
     .on_press(move |s: &mut State, tx: &mut Tx| {
         if !crate::ui::sidekick::open_evidence(s, index, tx)
@@ -1365,7 +1405,7 @@ fn icon_tool_face(label: &str, path: &str, disabled: bool) -> El {
         .py(0.)
         .center()
         .border(0., paint(crate::graphite::CLEAR))
-        .radius(7.);
+        .radius(4.);
     if disabled {
         control
     } else {
@@ -1401,9 +1441,9 @@ pub(crate) fn attachment_control(
             rune::el()
                 .absolute(17., 1.)
                 .size(11., 11.)
-                .radius(5.5)
+                .radius(3.)
                 .center()
-                .fill(paint(SELECTED))
+                .fill(paint(SEGMENT))
                 .child(
                     text(count.to_string())
                         .font(TextStyle::new(8.5, 600.))
@@ -1423,14 +1463,15 @@ fn can_discard(e: &Editor) -> bool {
     !e.busy && !e.settled && !e.uncertain && e.annotation.is_none() && has_draft(e)
 }
 pub(crate) fn send_face(label: &str, ink: crate::graphite::Tone, shortcut: bool) -> El {
-    let title = if shortcut {
-        format!("{label}  ⌘↩")
+    let face = if shortcut {
+        let title = format!("{label}  ⌘↩");
+        let hint = rune::Span::new(label.len() + 2, title.len()).color(paint(ink).alpha(0.90));
+        rune::rich(title, vec![hint]).nowrap()
     } else {
-        label.to_owned()
+        text(label)
     };
     row().grow(1.).center().child(
-        text(title)
-            .font(TextStyle::new(12.5, 500.).lh(16.))
+        face.font(TextStyle::new(12.5, 500.).lh(16.))
             .color(paint(ink)),
     )
 }
@@ -1452,20 +1493,44 @@ pub(crate) fn button_style(label: &str, face: El) -> El {
         .py(7.0)
         .min_h(32.0)
         .border(1.0, line())
-        .radius(7.0)
+        .radius(4.)
         .role("button")
         .label(label)
         .focusable(true)
         .press_on_return()
-        .focus_ring(2.0, 2.0, blue())
+        .focus_ring(g::FOCUS_WIDTH, 2.0, g::paint(g::FOCUS))
 }
 
 pub(crate) fn primary_button(button: El, enabled: bool) -> El {
     if enabled {
-        button.fill(paint(PRIMARY)).border(0., Color::TRANSPARENT)
+        button
+            .fill(paint(PRIMARY))
+            .hover_fill(paint(PRIMARY).mix(paint(g::ON_PRIMARY), 0.02))
+            .press_fill(paint(PRIMARY).mix(paint(g::ON_PRIMARY), 0.04))
+            .border(0., Color::TRANSPARENT)
     } else {
-        button.fill(paint(DISABLED))
+        button.fill(paint(DISABLED)).border(1., line())
     }
+}
+
+fn choice_mark(selected: bool, multiple: bool) -> El {
+    let tone = if selected { ACCENT } else { META };
+    let mark = rune::el()
+        .size(12., 12.)
+        .radius(if multiple { 3. } else { 6. })
+        .border(1., paint(tone))
+        .center();
+    let mark = match (selected, multiple) {
+        (true, true) => mark.shape(rune::Shape::new().stroke_svg(
+            "M2.8 6 5 8.2 9.2 4",
+            1.25,
+            rune::LineCap::Round,
+            paint(tone),
+        )),
+        (true, false) => mark.child(rune::el().size(5., 5.).radius(2.5).fill(paint(tone))),
+        (false, _) => mark,
+    };
+    rune::el().size(14., 16.).center().a11y_hidden().child(mark)
 }
 
 fn entry<'a>(s: &'a mut State, id: &str) -> &'a mut Editor {
@@ -1498,7 +1563,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .mt(if cx.window_size().0 < 740.0 { 0.0 } else { 6.0 })
                 .mb(12.0)
                 .pl(16.0)
-                .border_sides([0.0, 0.0, 0.0, 2.0], blue())
+                .border_sides([0., 0., 0., 1.], paint(LINE))
                 .child(markdown(str_at(card, "recommendation"), message)),
         );
     }
@@ -1508,19 +1573,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .flatten()
         .enumerate()
     {
-        body = body.child(
-            col()
-                .key(format!("evidence-{i}"))
-                .w_full()
-                .gap(6.0)
-                .padding(12.0)
-                .border(1.0, line())
-                .radius(6.0)
-                .child(heading(str_at(evidence, "caption")))
-                .child(prose(&format!("{} · source", str_at(evidence, "kind"))))
-                .child(prose(str_at(evidence, "source")))
-                .child(open_evidence_button(i, e.busy).key(format!("card-evidence-{i}"))),
-        );
+        body = body.child(evidence_view(row_value, i, evidence, e.busy));
     }
     let disabled = e.busy || e.settled || e.uncertain || e.checklist_writes.reloading;
     if revision(row_value) != e.revision && !e.checklist_writes.reloading {
@@ -1564,50 +1617,52 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                         .px(16.0)
                         .py(12.0)
                         .min_h(64.0)
-                        .border(1.0, if selected { blue() } else { line() })
-                        .fill(paint(if selected { SELECTED } else { CARD }))
-                        .radius(10.0)
+                        .border(1., paint(if selected { ACCENT } else { HAIR }))
+                        .fill(paint(if selected { SEGMENT } else { PANEL }))
+                        .hover_fill(paint(SELECTED))
+                        .radius(4.)
                         .role("radio")
                         .label(&label)
                         .checked(selected)
                         .focusable(true)
                         .press_on_return()
-                        .focus_ring(2.0, 3.0, blue())
+                        .focus_ring(g::FOCUS_WIDTH, 3.0, g::paint(g::FOCUS))
                         .disabled(disabled)
                         .child(
                             row()
                                 .w_full()
-                                .gap(10.0)
+                                .gap(10.)
+                                .center_y()
+                                .child(choice_mark(selected, false))
                                 .child(
-                                    text(if selected { "●" } else { "○" })
-                                        .font(TextStyle::new(16.0, 500.0))
-                                        .color(paint(if selected { ACCENT } else { OFF })),
-                                )
-                                .child(
-                                    text(&label)
-                                        .grow(1.0)
-                                        .min_w(0.0)
-                                        .font(TextStyle::new(14.0, 600.0).lh(20.0))
-                                        .color(paint(TITLE))
-                                        .wrap(),
+                                    markdown::decision_text(
+                                        &label,
+                                        message,
+                                        TextStyle::new(14., 600.).lh(20.),
+                                        paint(TITLE),
+                                    )
+                                    .grow(1.)
+                                    .min_w(0.),
                                 )
                                 .child(if recommended_index(card) == Some(i) {
-                                    mono("Recommended", 10.5, ACCENT)
-                                        .min_w(92.0)
+                                    caption("Recommended", ACCENT)
+                                        .min_w(92.)
                                         .align(rune::Align::Center)
-                                        .px(8.0)
-                                        .py(3.0)
-                                        .radius(5.0)
-                                        .fill(blue().alpha(0.16))
+                                        .px(4.)
                                 } else {
                                     col()
                                 }),
                         )
                         .child(
-                            prose(str_at(choice, "consequence"))
-                                .pl(24.0)
-                                .font(TextStyle::new(13.0, 400.0).lh(20.0))
-                                .color(paint(SECONDARY)),
+                            markdown::decision_text(
+                                str_at(choice, "consequence"),
+                                message,
+                                TextStyle::new(13., 400.).lh(20.),
+                                paint(SECONDARY),
+                            )
+                            .w_full()
+                            .selectable(true)
+                            .pl(24.),
                         )
                         .on_press(move |s: &mut State| {
                             if disabled {
@@ -1626,12 +1681,15 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         actions = actions.child(
             button_style(
                 "Open review",
-                text("Open review").font(TextStyle::new(12.5, 500.)),
+                text("Open review")
+                    .font(TextStyle::new(12.5, 500.))
+                    .color(paint(if e.busy { OFF } else { ACCENT })),
             )
             .disabled(e.busy)
             .on_press(|s: &mut State, tx: &mut Tx| {
                 crate::ui::sidekick::open_browser(s, tx);
             })
+            .hover_fill(paint(SELECTED))
             .key("card-review"),
         );
     }
@@ -1742,7 +1800,7 @@ pub fn footer(s: &State, compact: bool, cx: &Cx<State>) -> El {
     let primary = primary_button(button_face(label, primary_face, !allowed, send), allowed)
         .key("card-primary")
         .color(paint(ink))
-        .focus_ring(2.0, 3.0, blue());
+        .focus_ring(g::FOCUS_WIDTH, 3.0, g::paint(g::FOCUS));
     let mut actions = row()
         .key("reply-actions")
         .w_full()
@@ -1754,13 +1812,13 @@ pub fn footer(s: &State, compact: bool, cx: &Cx<State>) -> El {
         if let Some(feedback) = checklist::recovery_view(value, e) {
             actions = actions.child(feedback);
         } else if !e.status.is_empty() {
+            let status = g::system_copy(&e.status);
             actions = actions.child(
-                text(&e.status)
+                mono(&status, 11., if e.failed { DANGER } else { META })
                     .role("status")
                     .min_w(0.)
                     .truncate()
-                    .color(paint(META))
-                    .help(&e.status),
+                    .help(status),
             );
         }
         let strip = actions
@@ -1775,7 +1833,7 @@ pub fn footer(s: &State, compact: bool, cx: &Cx<State>) -> El {
             .child(root.child(composer::reply_shell(
                 e,
                 &id,
-                s.editing,
+                s,
                 checklist_card,
                 field.unwrap(),
                 strip,
@@ -1877,10 +1935,11 @@ pub fn footer(s: &State, compact: bool, cx: &Cx<State>) -> El {
     } else {
         ""
     };
+    let status = g::system_copy(status);
     let status = if e.failed && !reply_tools {
         format!("!  {status}")
     } else {
-        status.to_owned()
+        status
     };
     // Let long errors wrap below the controls rather than truncate outcome metadata.
     let status_view = text(&status)
@@ -1908,21 +1967,20 @@ pub fn footer(s: &State, compact: bool, cx: &Cx<State>) -> El {
             ""
         };
         let detail = if e.uncertain && !e.status.is_empty() {
-            &e.status
+            g::system_copy(&e.status)
         } else {
-            feedback
+            feedback.to_owned()
         };
-        let feedback = text(feedback)
+        let tone = if e.uncertain {
+            g::SIGNAL
+        } else if e.failed {
+            DANGER
+        } else {
+            META
+        };
+        let feedback = mono(feedback, 11., tone)
             .key("composer-feedback")
             .role("status")
-            .font(TextStyle::new(11.5, 400.))
-            .color(paint(if e.uncertain {
-                crate::graphite::SIGNAL
-            } else if e.failed {
-                DANGER
-            } else {
-                META
-            }))
             .help(detail);
         let spacer = rune::el().grow(1.).min_w(0.);
         let strip = if stacked_feedback {
@@ -1954,7 +2012,7 @@ pub fn footer(s: &State, compact: bool, cx: &Cx<State>) -> El {
         root.child(composer::reply_shell(
             e,
             &id,
-            s.editing,
+            s,
             checklist_card,
             field.unwrap(),
             strip,
@@ -2007,7 +2065,7 @@ pub fn footer(s: &State, compact: bool, cx: &Cx<State>) -> El {
             root.child(composer::reply_shell(
                 e,
                 &id,
-                s.editing,
+                s,
                 checklist_card,
                 field,
                 col(),
@@ -2262,13 +2320,19 @@ fn native_view(mut body: El, row: &Value, e: &Editor, id: &str, disabled: bool) 
                 .as_array()
                 .is_some_and(|options| !options.is_empty());
         body = body.child(
-            heading(str_at(spec, "title"))
-                .key(format!("card-field-{field_index}"))
-                .focusable(!disabled && spec["options"].as_array().is_none_or(|a| a.is_empty()))
-                .focus_ring(2.0, 2.0, blue()),
+            markdown::decision_text(
+                str_at(spec, "title"),
+                message_target(row),
+                TextStyle::new(14., 600.).lh(20.),
+                paint(TITLE),
+            )
+            .w_full()
+            .key(format!("card-field-{field_index}"))
+            .focusable(!disabled && spec["options"].as_array().is_none_or(|a| a.is_empty()))
+            .focus_ring(g::FOCUS_WIDTH, 2.0, g::paint(g::FOCUS)),
         );
         if !str_at(spec, "description").is_empty() {
-            body = body.child(prose(str_at(spec, "description")));
+            body = body.child(markdown(str_at(spec, "description"), message_target(row)));
         }
         let multiple = str_at(spec, "type") == "multiselect";
         for (option_index, option) in spec["options"].as_array().into_iter().flatten().enumerate() {
@@ -2279,28 +2343,29 @@ fn native_view(mut body: El, row: &Value, e: &Editor, id: &str, disabled: bool) 
             let label = str_at(option, "label");
             // A description belongs inside its option so it cannot read as
             // part of the next one; the picked option uses the decision style.
-            let mut words = col().grow(1.).min_w(0.).gap(2.).child(
-                text(label)
-                    .font(TextStyle::new(12.5, 500.).lh(16.))
-                    .color(paint(if disabled { OFF } else { BODY })),
-            );
+            let mut words = col()
+                .grow(1.)
+                .min_w(0.)
+                .gap(2.)
+                .child(markdown::decision_text(
+                    label,
+                    message_target(row),
+                    TextStyle::new(13., 500.).lh(16.),
+                    paint(if disabled { SECONDARY } else { TITLE }),
+                ));
             if !str_at(option, "description").is_empty() {
-                words = words.child(
-                    text(str_at(option, "description"))
-                        .font(TextStyle::new(12.5, 400.).lh(18.))
-                        .color(paint(SECONDARY))
-                        .wrap(),
-                );
+                words = words.child(markdown::decision_text(
+                    str_at(option, "description"),
+                    message_target(row),
+                    TextStyle::new(12.5, 400.).lh(18.),
+                    paint(SECONDARY),
+                ));
             }
             let face = rune::row()
                 .w_full()
                 .min_w(0.)
                 .gap(6.)
-                .child(
-                    text(if picked { "●" } else { "○" })
-                        .font(TextStyle::new(12.5, 500.).lh(16.))
-                        .color(paint(if picked { ACCENT } else { OFF })),
-                )
+                .child(choice_mark(picked, multiple))
                 .child(words);
             body = body.child(
                 button_face(
@@ -2325,8 +2390,9 @@ fn native_view(mut body: El, row: &Value, e: &Editor, id: &str, disabled: bool) 
                 )
                 .key(format!("card-field-{field_index}-option-{option_index}"))
                 .w_full()
-                .border(1.0, if picked { blue() } else { line() })
-                .fill(paint(if picked { SELECTED } else { CARD }))
+                .border(1., paint(if picked { ACCENT } else { HAIR }))
+                .fill(paint(if picked { SEGMENT } else { PANEL }))
+                .hover_fill(paint(SELECTED))
                 .role(if multiple { "checkbox" } else { "radio" })
                 .checked(picked),
             );
@@ -2355,13 +2421,12 @@ fn native_view(mut body: El, row: &Value, e: &Editor, id: &str, disabled: bool) 
                 })
                 .padding(12.0)
                 .border(1.0, line())
-                .radius(if short || spec["required"] == json!(false) {
-                    6.0
-                } else {
-                    0.0
-                })
+                .radius(4.)
+                .fill(paint(WELL))
                 .color(ink())
-                .caret_color(blue())
+                .caret_color(accent())
+                .selection_color(accent().alpha(0.26))
+                .focus_border(accent())
                 .disabled(disabled)
                 .read_only(disabled)
                 .on_edit(move |s: &mut State| {
@@ -2391,15 +2456,20 @@ fn native_view(mut body: El, row: &Value, e: &Editor, id: &str, disabled: bool) 
                         .key(format!("card-field-{field_index}-receipt")),
                 );
             }
-            Some("pending") => body = body.child(prose("Answer queued")),
-            Some("undeliverable") => body = body.child(prose("Answer wasn’t delivered")),
+            Some("pending") => body = body.child(caption("Answer queued", g::SIGNAL)),
+            Some("undeliverable") => body = body.child(caption("Answer wasn’t delivered", DANGER)),
             _ => {}
         }
     }
     if bundle_questions::is_bundle(row) {
         return body;
     }
-    body.child(prose("Answers stay in this window until you send. Tab moves between controls; typing is never used for list navigation."))
+    body.child(
+        text("Tab moves between controls; typing is never used for list navigation.")
+            .font(TextStyle::new(12., 400.).lh(18.))
+            .color(paint(SECONDARY))
+            .wrap(),
+    )
 }
 
 fn question_controls(row: &Value) -> bool {

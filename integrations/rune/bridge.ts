@@ -4,7 +4,7 @@ import { constants } from "node:fs"
 import { promisify } from "node:util"
 import { Effect } from "effect"
 import { basename, extname, isAbsolute, join } from "node:path"
-import { stat, mkdtemp, open, rm, writeFile } from "node:fs/promises"
+import { stat, mkdtemp, open, realpath, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { renderMermaidASCII } from "beautiful-mermaid"
 import { z } from "zod"
@@ -90,7 +90,7 @@ const schemas = {
   "session.status": z.strictObject({ sessionID: text }),
   "session.history": sessionHistoryInput,
   "review.open": message,
-  "evidence.open": revisionMessage.extend({ index: z.number().int().nonnegative() }),
+  "evidence.open": revisionMessage.extend({ index: z.number().int().nonnegative(), reveal: z.boolean().optional() }),
   "file.open": message.extend({ href: text.max(8192) }),
   "annotate.start": revisionMessage,
   "annotate.status": z.strictObject({ annotationID: text }),
@@ -109,6 +109,8 @@ export interface Dependencies {
   /** Omitted with an injected forms fake: that test double has no permissions. */
   permissions?: (sourceID: string) => Promise<NativePermissions>
   openSession?: (rawSessionID: string) => Promise<unknown>
+  workspace?: string
+  reveal?: (path: string) => Promise<unknown>
   openURL?: (url: string) => Promise<unknown>
   annotate?: (row: Row, signal: AbortSignal, opened: () => void) => Promise<string | undefined>
 }
@@ -220,7 +222,7 @@ export async function annotateNative(row: Row, signal: AbortSignal, opened: () =
 /** Local evidence is copied through a non-following FD and a strict media
  * allowlist. Remote source rewriting must happen before reaching this function.
  */
-export async function prepareEvidence(item: Evidence, directory: string) {
+export async function prepareEvidence(item: Evidence, directory: string, workspace = process.env.INBOX_PROJECT_ROOT) {
   if (evidenceUnavailable(item.source)) throw new InputError("Evidence belongs to another host; open that host's inbox")
   if (item.kind === "mermaid") {
     if (item.source.length > 5000 || item.source.split(/[\n;]/).length > 64)
@@ -241,7 +243,13 @@ export async function prepareEvidence(item: Evidence, directory: string) {
   }
   const ext = extname(item.source).toLowerCase()
   const allowed = item.kind === "image" ? [".png", ".jpg", ".jpeg", ".webp"] : [".mp4", ".mov", ".webm"]
-  if (!isAbsolute(item.source) || item.source.split("/").some(part => part.startsWith(".")) || !allowed.includes(ext))
+  // A workspace may itself be hidden. Only exempt its exact physical prefix;
+  // reject hidden descendants, traversal and symlinks inside the workspace.
+  const inside = workspace && isAbsolute(workspace) && item.source.startsWith(workspace + "/")
+  const relative = inside ? item.source.slice(workspace!.length + 1) : item.source.slice(1)
+  if (!isAbsolute(item.source) || !allowed.includes(ext) ||
+      relative.split("/").some(part => !part || part.startsWith(".")) ||
+      (inside && await realpath(item.source) !== item.source))
     throw new InputError("Unsupported evidence path or media format")
   const handle = await open(item.source, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
   try {
@@ -639,12 +647,20 @@ export function createBridge(deps: Dependencies) {
           throw new InputError("The card changed; refresh it before opening evidence")
         const evidence = row.card?.evidence?.[p.index]
         if (!evidence) throw new InputError("Evidence is not attached to this card")
+        const localFile = evidence.kind !== "mermaid" && isAbsolute(evidence.source)
+        if ((localFile || p.reveal) && (!localFile || target(p.messageID, "message").host !== "local"))
+          throw new InputError("Only a local attachment can be shown in Finder")
         const directory = await mkdtemp(join(tmpdir(), "rune-inbox-media-"))
         mediaDirectories.add(directory)
         try {
-          const resource = await prepareEvidence(evidence, directory)
-          await (deps.openURL ?? openURL)(resource)
-          return { opened: true, kind: evidence.kind }
+          const resource = await prepareEvidence(evidence, directory, deps.workspace)
+          if (p.reveal) {
+            if (deps.reveal) await deps.reveal(evidence.source)
+            else await promisify(execFile)("/usr/bin/open", ["-R", evidence.source], {timeout: 10000})
+            mediaDirectories.delete(directory)
+            await rm(directory, { recursive: true, force: true })
+          } else await (deps.openURL ?? openURL)(resource)
+          return { opened: true, kind: evidence.kind, revealed: !!p.reveal }
         } catch (error) {
           mediaDirectories.delete(directory)
           await rm(directory, { recursive: true, force: true })

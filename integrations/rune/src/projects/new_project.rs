@@ -1,5 +1,5 @@
 use super::*;
-use crate::graphite::{META, PANEL, TITLE};
+use crate::graphite::{DANGER, META, PANEL, TITLE, WELL};
 use rune::{row, text_input, Align, Color, Key, TextEdit, Tx};
 
 #[derive(Default)]
@@ -209,6 +209,7 @@ pub fn receive_create(
                 "Creation unconfirmed. Close this form and refresh the project list.".into();
         }
         Err(error) => {
+            let error = g::system_copy(&error);
             form.uncertain = unknown;
             form.error = if unknown {
                 format!("Creation unconfirmed. Check Projects before trying again. {error}")
@@ -243,11 +244,12 @@ pub fn creation_dialog(s: &State, width: f32) -> El {
             .single_line()
             .align_y(Align::Center)
             .px(10.)
-            .radius(6.)
-            .color(paint(BODY))
-            .fill(paint(PANEL))
+            .radius(4.)
+            .color(paint(TITLE))
+            .caret_color(paint(ACCENT))
+            .fill(paint(WELL))
             .border(1., paint(LINE))
-            .focus_ring(2., 0., paint(ACCENT))
+            .focus_ring(g::FOCUS_WIDTH, 0., g::paint(g::FOCUS))
             .read_only(locked)
             .disabled(locked)
     };
@@ -256,10 +258,10 @@ pub fn creation_dialog(s: &State, width: f32) -> El {
         .role("dialog")
         .label("New project")
         .w(dialog_width)
-        .padding(18.)
+        .padding(16.)
         .gap(8.)
-        .radius(10.)
-        .fill(paint(CARD))
+        .radius(5.)
+        .fill(paint(PANEL))
         .border(1., paint(LINE))
         .modal(false, cancel)
         .key_layer(|s: &mut State, event, tx| {
@@ -272,11 +274,11 @@ pub fn creation_dialog(s: &State, width: f32) -> El {
         })
         .child(
             text("New project")
-                .font(TextStyle::new(19., 600.))
+                .font(TextStyle::new(20., 600.).lh(26.))
                 .color(paint(TITLE))
                 .wrap_anywhere(),
         )
-        .child(small("Project title"))
+        .child(g::caption("PROJECT TITLE", META))
         .child(
             field(
                 &f.title,
@@ -286,7 +288,7 @@ pub fn creation_dialog(s: &State, width: f32) -> El {
             )
             .on_edit(|s: &mut State| &mut s.projects.creation.title),
         )
-        .child(small("Folder name (optional)"))
+        .child(g::caption("FOLDER NAME · OPTIONAL", META))
         .child(
             field(
                 &f.slug,
@@ -298,31 +300,37 @@ pub fn creation_dialog(s: &State, width: f32) -> El {
         )
         // Keep a three-line status area in every state; the full message remains on hover.
         .child(
-            small(&hint)
-                .font(TextStyle::new(12.5, 400.).lh(16.))
+            g::mono(&hint, 11., if f.error.is_empty() { META } else { DANGER })
+                .font(TextStyle::new(11., 450.).mono().lh(16.))
+                .wrap_anywhere()
+                .role("status")
                 .w_full()
                 .h(48.)
                 .max_lines(3)
                 .help_when_truncated(hint),
         )
         .child(
-            (if dialog_width >= 216. { row() } else { col() })
-                .gap(8.)
-                .child(
-                    button("project-create-submit", "Create project", true)
-                        .disabled(!ready(f))
-                        .on_press(submit),
+            (if dialog_width >= 216. {
+                row().justify_end()
+            } else {
+                col()
+            })
+            .gap(8.)
+            .child(
+                button("project-create-submit", "Create project", ready(f))
+                    .disabled(!ready(f))
+                    .on_press(submit),
+            )
+            .child(
+                button(
+                    "project-create-cancel",
+                    if f.uncertain { "Close" } else { "Cancel" },
+                    false,
                 )
-                .child(
-                    button(
-                        "project-create-cancel",
-                        if f.uncertain { "Close" } else { "Cancel" },
-                        false,
-                    )
-                    .w(64.)
-                    .disabled(f.request.is_some())
-                    .on_press(cancel),
-                ),
+                .w(64.)
+                .disabled(f.request.is_some())
+                .on_press(cancel),
+            ),
         );
     col()
         .absolute(0., 0.)

@@ -687,7 +687,11 @@ pub(crate) fn finish_annotation(
     tx: &mut Tx,
 ) {
     let was_mounted = target.is_some()
-        && s.sidekick.mounted.as_ref().and_then(|mount| mount.browser_target.as_ref()) == target;
+        && s.sidekick
+            .mounted
+            .as_ref()
+            .and_then(|mount| mount.browser_target.as_ref())
+            == target;
     if let Some(target) = target {
         browser::close(s, target);
         browser::reopen(s, target); // Retire this one review's engine-close marker.
@@ -716,7 +720,8 @@ pub(crate) fn finish_annotation(
     }
     if appended {
         // Reveal the reader even if this review completed from its expanded tab.
-        if layout(s, s.sidekick.window_width.unwrap_or(1080.)).is_some_and(|layout| layout.expanded) {
+        if layout(s, s.sidekick.window_width.unwrap_or(1080.)).is_some_and(|layout| layout.expanded)
+        {
             close_panel(s, tx);
         }
         s.compact_reader = true;
@@ -1092,6 +1097,42 @@ mod tests {
         ui.pointer_up(x, y);
     }
 
+    #[test]
+    fn minimum_split_keeps_both_tabs_and_close_reachable_without_scrolling() {
+        let mut state = State::default();
+        fixture_sidekick(&mut state, "browser");
+        let mut ui = Runtime::new(state, view, (720., 710.), Env::default());
+        ui.frame(0.);
+        for (active_key, next, browser) in [
+            ("sidekick-tab-browser", "sidekick-tab-terminal-tui", true),
+            ("sidekick-tab-terminal-tui", "sidekick-tab-browser", false),
+        ] {
+            assert_eq!(displayed(&ui.state) == Some(Stop::Browser), browser);
+            let elements = ui.elements();
+            let rect = |key: &str| {
+                elements
+                    .iter()
+                    .find(|e| e.key.as_deref() == Some(key))
+                    .unwrap_or_else(|| panic!("Missing {key}"))
+                    .rect
+            };
+            let [x, _, w, _] = rect("sidekick-tabs");
+            for key in [active_key, next] {
+                let [left, _, width, _] = rect(key);
+                assert!(
+                    left >= x && left + width <= x + w + 0.5,
+                    "{key} outside tab strip"
+                );
+            }
+            let [left, _, width, height] = rect(&format!("{active_key}-close"));
+            assert!(
+                width >= 28. && height >= 28. && left + width <= rect("sidekick-add-terminal")[0]
+            );
+            tap(&mut ui, next);
+        }
+        assert_eq!(displayed(&ui.state), Some(Stop::Browser));
+    }
+
     fn browser_close_runtime() -> Runtime<State> {
         let mut state = State::default();
         fixture(&mut state);
@@ -1403,7 +1444,7 @@ mod tests {
                 assert_eq!(ui.presented_focus_key(), Some(task));
                 assert_eq!(
                     projects::sidekick_open_hint(&ui.state),
-                    Some("Open captain in sidekick")
+                    Some("Open Stream in sidekick")
                 );
                 assert!(displayed(&ui.state).is_none());
                 assert_eq!(ui.presented(FOCUS).unwrap().0, split);

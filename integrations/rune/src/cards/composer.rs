@@ -403,7 +403,7 @@ pub(crate) fn reader_zone(s: &State, el: El) -> El {
         .and_then(|id| s.cards.entries.get(id))
         .is_some_and(|e| matches!(e.composer.drag, Some(Drag::Reader)))
     {
-        el = el.outline(2., -2., blue()).fill(blue().alpha(0.06));
+        el = el.outline(2., -2., accent()).fill(accent().alpha(0.06));
     }
     el
 }
@@ -688,11 +688,11 @@ pub(crate) fn preview_focus(s: &mut State, tx: &mut Tx) {
 
 fn chip_fill(selected: bool, hovered: bool) -> Color {
     if selected {
-        paint(WELL).mix(blue(), 0.18)
+        paint(SEGMENT)
     } else if hovered {
-        paint(crate::graphite::SEGMENT)
-    } else {
         paint(SELECTED)
+    } else {
+        paint(PANEL)
     }
 }
 
@@ -716,7 +716,7 @@ pub(super) fn field(e: &Editor, id: &str, placeholder: &str, blocked: bool, cx: 
     let source = highlighted
         .as_ref()
         .and_then(|_| cx.field_selection_rects(&key).into_iter().next());
-    let accents = blue();
+    let focus_color = accent();
     let chip = chip_fill(false, false);
     let hover_chip = chip_fill(false, true);
     let selected_chip = chip_fill(true, false);
@@ -731,6 +731,7 @@ pub(super) fn field(e: &Editor, id: &str, placeholder: &str, blocked: bool, cx: 
     };
     let field = text_input(&e.text, TextStyle::new(14., 400.).lh(line_height))
         .key(key)
+        .no_focus_ring()
         .on_key_preview(keyboard::field_key)
         .on_focus_change(|s: &mut State, focused, _| s.editing = focused)
         .label("Private reply draft")
@@ -740,7 +741,8 @@ pub(super) fn field(e: &Editor, id: &str, placeholder: &str, blocked: bool, cx: 
         .min_w(0.)
         .wrap()
         .color(ink())
-        .caret_color(blue())
+        .caret_color(focus_color)
+        .selection_color(focus_color.alpha(0.26))
         .read_only(blocked)
         .on_edit(move |s: &mut State| &mut entry(s, &target).text)
         .on_input_selection(move |s: &mut State, _| entry(s, &caret).composer.caret_set = true)
@@ -763,8 +765,8 @@ pub(super) fn field(e: &Editor, id: &str, placeholder: &str, blocked: bool, cx: 
                     chip
                 })
                 .fg(title)
-                .ring(if selected { accents } else { frame }, 1.)
-                .radius(6.)
+                .ring(if selected { focus_color } else { frame }, 1.)
+                .radius(4.)
                 .pad_x(5.)
                 .margin_x(1.)
                 .icon(&IMAGE_ICON)
@@ -846,26 +848,59 @@ pub(super) fn field(e: &Editor, id: &str, placeholder: &str, blocked: bool, cx: 
     })
 }
 
-pub(crate) fn shell(key: &str, focus: bool, top: f32, bottom: f32) -> El {
-    let rim = if focus { 2. } else { 1. };
-    col()
+// Keep text, layout and edge contrast fixed. Only Rune's first shadow
+// changes, with no view rebuilds or application timers between keyframes.
+const BREATH: &[rune::ShadowBeat] = &[
+    rune::ShadowBeat::new(0.).blur(8.).alpha(0.55),
+    rune::ShadowBeat::new(1.8).blur(13.),
+    rune::ShadowBeat::new(3.6).blur(8.).alpha(0.55),
+];
+
+pub(crate) fn shell(
+    key: &str,
+    focus: bool,
+    active: bool,
+    top: f32,
+    bottom: f32,
+    cx: &Cx<State>,
+) -> El {
+    let shell = col()
         .key(key)
         .w_full()
         .min_w(0.)
-        // Rune paints the border inside the box without including it in layout.
-        // A thicker focus rim therefore leaves the effective content inset fixed.
+        .motion(rune::Spring::NONE)
         .px(crate::graphite::READER_INSET)
         .pt(top)
         .pb(bottom)
-        .border(rim, if focus { blue() } else { line() })
         .fill(paint(WELL))
-        .radius(crate::graphite::READER_RADIUS)
+        .radius(4.);
+    if !focus {
+        return shell.border(1., line());
+    }
+    if cx.system_increased_contrast() {
+        return shell.border(2., accent());
+    }
+    // The shell sits flush against the clipped reader. Keep the light inside it.
+    let animate = active && !cx.is_reduced_motion();
+    let shell = shell
+        .border(g::FOCUS_WIDTH, paint(g::FOCUS))
+        .box_shadow(rune::Shadow {
+            inset: true,
+            blur: 8.,
+            color: accent().alpha(if animate { 0.29 } else { 0.16 }),
+            ..Default::default()
+        });
+    if animate {
+        shell.shadow_sequence(rune::ShadowSequence::new(BREATH).repeating().fps(12.))
+    } else {
+        shell
+    }
 }
 
 pub(super) fn reply_shell(
     e: &Editor,
     id: &str,
-    focused: bool,
+    s: &State,
     checklist_card: bool,
     field: El,
     actions: El,
@@ -873,7 +908,7 @@ pub(super) fn reply_shell(
 ) -> El {
     let key = format!("reply-{id}");
     let drag = matches!(e.composer.drag, Some(Drag::Reader | Drag::Field(..)));
-    let focus = focused || drag;
+    let focused = s.editing && e.text.focused;
     let moved = id.to_owned();
     let left = id.to_owned();
     // Follow-ups need a taller line for image controls. Keep the first text
@@ -883,7 +918,14 @@ pub(super) fn reply_shell(
     } else {
         0.
     };
-    let mut root = shell("reply-shell", focus, 10. - lift, 4.)
+    let mut root = shell(
+        "reply-shell",
+        focused || drag,
+        focused && s.focus_motion_active(),
+        10. - lift,
+        4.,
+        cx,
+    )
         .on_pointer_move_local(move |s: &mut State, point, tx| {
             let e = entry(s, &moved);
             e.composer.pointer = Some([point.window_x, point.window_y]);
@@ -923,8 +965,7 @@ pub(super) fn reply_shell(
                     )
                     .size(2., 22.)
                     .radius(1.)
-                    .fill(blue())
-                    .outline(3., 0., blue().alpha(0.27)),
+                    .fill(accent()),
             );
         }
         if !e.busy && !e.uncertain && e.composer.drag.is_none() {
@@ -973,7 +1014,7 @@ pub(super) fn reply_shell(
                                 rune::el()
                                     .absolute(0., 4.)
                                     .size(REMOVE_TARGET, 20.)
-                                    .radius(5.)
+                                    .radius(4.)
                                     .linear_gradient(
                                         std::f32::consts::FRAC_PI_2,
                                         [(0., fill.alpha(0.)), (0.32, fill), (1., fill)],
@@ -983,13 +1024,14 @@ pub(super) fn reply_shell(
                                 rune::el()
                                     .absolute(11., 6.)
                                     .size(16., 16.)
-                                    .radius(8.)
-                                    .fill(paint(TITLE))
+                                    .radius(4.)
+                                    .fill(paint(SEGMENT))
+                                    .border(1., line())
                                     .shape(rune::Shape::new().stroke_svg(
                                         "M5 5l6 6M11 5l-6 6",
-                                        1.6,
+                                        1.5,
                                         rune::LineCap::Round,
-                                        paint(WELL),
+                                        paint(TITLE),
                                     )),
                             )
                             .on_press(move |s: &mut State, tx: &mut rune::Tx| {

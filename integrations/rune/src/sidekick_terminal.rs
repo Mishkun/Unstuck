@@ -1,6 +1,6 @@
 //! Session-scoped PTYs for the Inbox sidekick. Ghostty handles rendering and input;
 //! the Inbox owns which PTYs it creates, displays, and explicitly ends.
-use crate::ui::State;
+use crate::{graphite as g, ui::State};
 use opencode_feature_terminal_surface as surface;
 use opencode_kernel::{AppEnv, AppFeedback, AppOverlays};
 use opencode_kit::{
@@ -941,24 +941,40 @@ pub(crate) fn shutdown(s: &mut State, tx: &mut Tx) {
 pub(crate) fn pane(s: &State, cx: &mut Cx<State>, size: (f32, f32)) -> El {
     let palette = opencode_ui::palette::pal(cx.system_dark());
     s.terminal().painted_dark.set(Some(palette.dark));
-    let notice = |message: &str| {
+    let notice = |message: &str, tone| {
         col()
             .w_full()
             .h_full()
             .center()
             .padding(16.)
-            .fill(palette.bg_base)
-            .child(text(message.to_owned()).color(palette.text).wrap())
+            .fill(g::paint(g::BASE))
+            .child(
+                col()
+                    .w_full()
+                    .max_w(352.)
+                    .padding(14.)
+                    .radius(4.)
+                    .fill(g::paint(g::PANEL))
+                    .border(0.5, g::paint(g::HAIR))
+                    .child(
+                        text(message)
+                            .font(rune::TextStyle::new(14., 500.).lh(19.))
+                            .color(g::paint(tone))
+                            .wrap_anywhere()
+                            .max_lines(4)
+                            .help_when_truncated(message),
+                    ),
+            )
     };
     let Some(view) = visible_view(s) else {
-        return notice("No terminal for this session");
+        return notice("No terminal for this session", g::SECONDARY);
     };
     let Some(entry) = s.sidekick_terminal.entry(&view.session, &view.tab) else {
-        return notice("No terminal for this session");
+        return notice("No terminal for this session", g::SECONDARY);
     };
     let id = match &entry.state {
-        Pty::Saved | Pty::Starting => return notice("Connecting terminal…"),
-        Pty::Failed(error) => return notice(error),
+        Pty::Saved | Pty::Starting => return notice("Connecting terminal…", g::TITLE),
+        Pty::Failed(error) => return notice(error, g::DANGER),
         Pty::Open(id) => id,
     };
     let wk = surface::terminal_workspace_key_for_session(s, &view.session);
@@ -968,7 +984,10 @@ pub(crate) fn pane(s: &State, cx: &mut Cx<State>, size: (f32, f32)) -> El {
         .get(&wk)
         .and_then(|ws| ws.tabs.iter().find(|tab| &tab.id == id))
     else {
-        return notice("Terminal ended. Close this tab to start another.");
+        return notice(
+            "Terminal ended. Close this tab to start another.",
+            g::SECONDARY,
+        );
     };
     let terminal_palette = opencode_ui::palette::pal(entry.theme.dark());
     let failed = matches!(tab.mount, surface::mount::Mount::Failed { .. });
@@ -992,7 +1011,17 @@ pub(crate) fn dialogs(s: &State, cx: &Cx<State>) -> Vec<El> {
     if shown_pty(s).is_none() {
         return Vec::new();
     }
-    surface::paste::dialog(s, &palette, cx)
+    // Colour the host's preview without changing the terminal's launch palette
+    // or the shared kit's cached control styles.
+    let preview = opencode_ui::palette::Pal {
+        layer1: g::paint(g::PANEL),
+        layer2: g::paint(g::BASE),
+        text: g::paint(g::TITLE),
+        muted: g::paint(g::SECONDARY),
+        border_muted: g::paint(g::HAIR),
+        ..*palette
+    };
+    surface::paste::dialog(s, &preview, cx)
 }
 
 pub(crate) fn ime(s: &mut State, ime: &rune::Ime, tx: &mut Tx) -> bool {
@@ -1089,6 +1118,7 @@ mod tests {
     #[test]
     fn terminal_notice_tracks_window_appearance() {
         fn view(state: &State, cx: &mut Cx<State>) -> El {
+            g::use_system_appearance(cx.system_dark());
             pane(state, cx, (520., 320.)).key("notice")
         }
 
@@ -1096,15 +1126,16 @@ mod tests {
             let mut runtime =
                 rune::Runtime::new(State::default(), view, (520., 320.), rune::Env::default());
             runtime.set_system_dark(dark);
-            let palette = opencode_ui::palette::pal(dark);
             let frame = runtime.frame_snapshot(0.0);
+            let base = g::paint(g::BASE);
+            let secondary = g::paint(g::SECONDARY);
             assert!(frame.snapshot.commands.iter().any(|cmd| {
                 matches!(cmd, rune::PaintCommand::Fill { key: Some(key), color, .. }
-                    if key.as_ref() == "notice" && *color == palette.bg_base)
+                    if key.as_ref() == "notice" && *color == base)
             }));
             assert!(frame.snapshot.commands.iter().any(|cmd| {
                 matches!(cmd, rune::PaintCommand::Text(run)
-                    if run.display.as_ref() == "No terminal for this session" && run.color == palette.text)
+                    if run.display.as_ref() == "No terminal for this session" && run.color == secondary)
             }));
         }
     }
@@ -1112,6 +1143,7 @@ mod tests {
     #[test]
     fn terminal_paste_preview_tracks_window_appearance() {
         fn view(state: &State, cx: &mut Cx<State>) -> El {
+            g::use_system_appearance(cx.system_dark());
             col().w_full().h_full().children(dialogs(state, cx))
         }
 
@@ -1134,15 +1166,16 @@ mod tests {
             );
             let mut runtime = rune::Runtime::new(state, view, (520., 320.), rune::Env::default());
             runtime.set_system_dark(dark);
-            let palette = opencode_ui::palette::pal(dark);
             let frame = runtime.frame_snapshot(0.0);
+            let base = g::paint(g::BASE);
+            let title = g::paint(g::TITLE);
             assert!(frame.snapshot.commands.iter().any(|cmd| {
                 matches!(cmd, rune::PaintCommand::Fill { key: Some(key), color, .. }
-                    if key.as_ref() == "terminal-paste-preview" && *color == palette.layer2)
+                    if key.as_ref() == "terminal-paste-preview" && *color == base)
             }));
             assert!(frame.snapshot.commands.iter().any(|cmd| {
                 matches!(cmd, rune::PaintCommand::Text(run)
-                    if run.display.as_ref() == "first line" && run.color == palette.text)
+                    if run.display.as_ref() == "first line" && run.color == title)
             }));
         }
     }

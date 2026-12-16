@@ -100,7 +100,7 @@ fn controls(row: &Value, e: &Editor) -> Vec<Control> {
         }
     }
     if !e.busy {
-        for (i, _) in row["card"]["evidence"]
+        for (i, evidence) in row["card"]["evidence"]
             .as_array()
             .into_iter()
             .flatten()
@@ -110,6 +110,9 @@ fn controls(row: &Value, e: &Editor) -> Vec<Control> {
                 key: format!("card-evidence-{i}"),
                 edit: None,
             });
+            if can_reveal(row, evidence) {
+                result.push(Control { key: format!("card-finder-{i}"), edit: None });
+            }
         }
     }
     if can_send(row, e) {

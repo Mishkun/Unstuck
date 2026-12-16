@@ -112,7 +112,7 @@ pub fn receive_session_create(
             open(s);
         }
         Err(error) if !unknown => {
-            let message = format!("Could not create session. {error}");
+            let message = format!("Could not create session. {}", g::system_copy(&error));
             if s.show_projects && s.projects.selected.as_ref() == Some(&path) {
                 s.notice = message;
             }
@@ -122,7 +122,7 @@ pub fn receive_session_create(
                 "Session creation unconfirmed. Refresh Projects and check Sessions.".to_owned();
             if let Err(error) = &result {
                 message.push(' ');
-                message.push_str(error);
+                message.push_str(&g::system_copy(error));
             }
             creation.unconfirmed = true;
             if s.show_projects && s.projects.selected.as_ref() == Some(&path) {
@@ -178,6 +178,7 @@ pub(super) fn select_created(s: &mut State, path: &str, id: &str, tx: &mut Tx) {
 }
 
 pub(super) fn partial_project(s: &mut State, path: &str, warning: &str, not_started: bool) {
+    let warning = g::system_copy(warning);
     let message = if not_started {
         format!("Project created. Session creation did not start. {warning}")
     } else {
@@ -195,11 +196,12 @@ pub(super) fn empty_state(p: &Projects, path: &str) -> El {
     let status = p.session_creation.get(path).map_or("", Creation::status);
     let path = path.to_owned();
     let enabled = available(p);
-    let mut create = button(BUTTON, "Create session", true)
+    let mut create = button(BUTTON, "Create session", enabled)
         .mt(4.)
         .min_h(32.)
         .center_y()
         .aria_disabled(!enabled)
+        .opacity(if enabled { 1. } else { 0.65 })
         .on_focus_change(|s: &mut State, focused, _| {
             if focused {
                 s.projects.reader = true;
@@ -212,13 +214,16 @@ pub(super) fn empty_state(p: &Projects, path: &str) -> El {
     col()
         .key("project-tasks-empty")
         .w_full()
-        .pt(22.)
-        .gap(6.)
+        .padding(16.)
+        .gap(8.)
+        .radius(4.)
+        .fill(paint(g::BASE))
+        .border(1., paint(g::HAIR))
         .child(
             text("No tasks yet")
                 .key("project-tasks-empty-heading")
                 .role("heading")
-                .font(TextStyle::new(17., 600.).lh(24.))
+                .font(TextStyle::new(19., 600.).lh(24.))
                 .color(paint(TITLE))
                 .wrap(),
         )
@@ -370,11 +375,10 @@ mod tests {
             };
             let initial = controls(&rt);
             let tree = rt.accessibility_tree();
-            assert!(
-                tree.nodes
-                    .iter()
-                    .any(|(_, node)| node.label() == Some("Create session"))
-            );
+            assert!(tree
+                .nodes
+                .iter()
+                .any(|(_, node)| node.label() == Some("Create session")));
             rt.update(|s, _| {
                 s.projects
                     .session_creation

@@ -7,6 +7,8 @@ mod keyboard;
 pub(crate) use keyboard::key as project_work_key;
 mod reader;
 mod session_status;
+mod session_settlement;
+pub(crate) mod session_host;
 pub(crate) mod sidekick;
 mod snapshot_scene;
 #[cfg(test)]
@@ -60,6 +62,7 @@ pub struct State {
     pub demo: bool,
     loaded: bool,
     pub(crate) show_projects: bool,
+    workspace_focus: Option<String>,
     session_history_origin: Option<String>,
     hidden: bool,
     include_settled: bool,
@@ -73,6 +76,7 @@ pub struct State {
     synced: Option<DateTime<Local>>,
     scene_now: Option<DateTime<Local>>,
     cache: Option<cache::QueueCache>,
+    settlements: session_settlement::Settlements,
     project_cache: Option<cache::PrivateCache>,
     selection_cache: Option<cache::PrivateCache>,
     // Keep the startup anchor while the owning source is incomplete.
@@ -86,6 +90,7 @@ pub struct State {
     compact_reader: bool,
     sidebar_width: Option<f32>,
     window_visible: bool,
+    window_focused: bool,
     snooze: Option<(Vec<Value>, usize)>,
     snooze_animated: bool,
     parked_work: Vec<projects::work::ParkedWork>,
@@ -841,6 +846,7 @@ impl State {
         }
     }
     fn tab(&mut self, projects_tab: bool) {
+        self.workspace_focus = None;
         self.notice.clear();
         self.leader = false;
         self.editing = false;
@@ -1025,6 +1031,8 @@ impl State {
     // Coverage is per source: a timed-out host is not an authoritative empty
     // inbox. Never lose its messages, native forms, or archive/snooze state.
     fn apply_live(&mut self, mut data: Value, partial: bool) {
+        // Inspect only bridge publications, before merging cached rows or local receipts.
+        self.observe_publications(&data, partial);
         let msg_sources = if partial && data["messages"].is_array() {
             vec![data["sourceID"].clone()]
         } else if partial {
@@ -1193,6 +1201,9 @@ pub fn start(s: &mut State, waker: rune::Waker) {
     }
     s.cache = cache::QueueCache::configured();
     let saved = s.cache.as_ref().and_then(|cache| cache.load());
+    s.settlements = session_settlement::Settlements::load(
+        cache::PrivateCache::preferences("settled-sessions-v1"),
+    );
     s.load_selection(cache::PrivateCache::configured("selection-v1"));
     s.load_projects(cache::PrivateCache::configured("projects-v1"));
     let backend_error = match Backend::start() {
@@ -1214,12 +1225,22 @@ pub fn start(s: &mut State, waker: rune::Waker) {
     }
     s.next_refresh = Some(Instant::now() + Duration::from_secs(10));
 }
+
+impl State {
+    pub(crate) fn focus_motion_active(&self) -> bool {
+        self.window_visible && self.window_focused && !self.close_prompt && !self.help
+    }
+}
+
 pub fn poll(s: &mut State, visible: bool, tx: &mut rune::Tx) -> bool {
-    poll_at(s, visible, tx, Instant::now())
+    // Drop or reattach an editor's renderer track even without backend events.
+    let redraw = s.editing && s.window_visible != visible;
+    poll_at(s, visible, tx, Instant::now()) || redraw
 }
 
 fn poll_at(s: &mut State, visible: bool, tx: &mut rune::Tx, now: Instant) -> bool {
     if s.demo {
+        s.window_visible = visible;
         return false;
     }
     if visible && !s.window_visible {

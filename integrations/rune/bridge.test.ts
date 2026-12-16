@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { PassThrough, Readable } from "node:stream"
-import { mkdtemp, writeFile, readFile, realpath, stat, rm, symlink } from "node:fs/promises"
+import { mkdir, mkdtemp, writeFile, readFile, realpath, stat, rm, symlink } from "node:fs/promises"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
 import { annotateNative, prepareEvidence, createBridge, openNativeSession, runStdio, type Response, type Dependencies } from "./bridge"
@@ -15,7 +15,7 @@ const row: Row = {
   projects: [], projectStatus: "ok", sessionStatus: "known",
   card: { kind: "review", brief: "Fixture review", url: "http://localhost:1234/review" },
 }
-function fixture(annotate?: Dependencies["annotate"]) {
+function fixture(annotate?: Dependencies["annotate"], workspace?: string) {
   const calls: unknown[][] = []
   const drafts = new Map<string, Draft>()
   const watchers = new Map<string, () => void>()
@@ -65,6 +65,8 @@ function fixture(annotate?: Dependencies["annotate"]) {
       detail: async () => ({ tasks: [{ id: "t", title: "Fixture", status: "open", deps: [], owners: ["ses_fixture"] }], sessions: [{ id: "ses_fixture", title: "Fixture", status: "idle", sourceID:"local" }], mainSessionID:"ses_fixture" }),
     },
     openSession: async id => { calls.push(["openSession", id]); return { action: "existing" } },
+    workspace,
+    reveal: async path => { calls.push(["reveal",path]) },
     openURL: async url => { calls.push(["openURL", url]) },
   })
   let sequence = 0
@@ -589,6 +591,42 @@ test("stale media/checklist actions stop, while replies preserve service semanti
     expect(await f.request("evidence.open", { messageID, index: 99 })).toMatchObject({ ok: false })
     expect(await f.request("evidence.open", { messageID, index: 0, source: "/arbitrary" })).toMatchObject({ ok: false })
   } finally { await f.bridge.close() }
+})
+
+test("workspace media opens a checked copy and Finder selects only the local original", async () => {
+  const temp = await realpath(await mkdtemp(join(tmpdir(), "inbox-evidence-")))
+  const root = join(temp, ".workspace")
+  const dir = join(root, "projects", "demo", "visual")
+  const f = fixture(undefined, root)
+  try {
+    await mkdir(dir, {recursive:true})
+    const file = join(dir, "sheet.png")
+    const bytes = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64")
+    await writeFile(file, bytes)
+    const set = (source:string) => f.setRow({...row, card:{kind:"decision", brief:"Test", recommendation:"Review",
+      choices:[{label:"A",consequence:"A"},{label:"B",consequence:"B"}],
+      evidence:[{kind:"image", caption:"Sheet", source}]}})
+    set(file)
+    const params = {messageID:identity("local","message","m"), index:0, expectedRevision:1}
+    result(await f.request("evidence.open", params))
+    const preview = f.calls[0][1] as string
+    expect(preview).not.toBe(file)
+    expect(await readFile(preview)).toEqual(bytes)
+    result(await f.request("evidence.open", {...params, reveal:true}))
+    expect(f.calls[1]).toEqual(["reveal",file])
+    for (const bad of [{messageID}, {index:1}, {expectedRevision:2}]) {
+      expect((await f.request("evidence.open", {...params, reveal:true, ...bad})).ok).toBe(false)
+    }
+    await symlink(dir, join(root,"alias"))
+    for (const path of [join(root,"alias","sheet.png"), dir+"/../visual/sheet.png", "https://example.com/image.png"]) {
+      set(path)
+      expect((await f.request("evidence.open", {...params,reveal:true})).ok).toBe(false)
+    }
+    await writeFile(file, "not a real png image")
+    set(file)
+    expect((await f.request("evidence.open", {...params,reveal:true})).ok).toBe(false)
+    expect(f.calls).toHaveLength(2)
+  } finally { await f.bridge.close(); await rm(temp, {recursive:true,force:true}) }
 })
 
 test("media copies validated local images, rejects symlinks/nonmedia/remote-local and cleans bridge previews", async () => {

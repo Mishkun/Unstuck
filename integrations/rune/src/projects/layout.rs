@@ -1,10 +1,8 @@
 use super::*;
-use crate::graphite::{
-    mono, Tone, BASE, CLEAR, META, NEUTRAL_BADGE, OFF, OK, PANEL, SELECTED, SIGNAL, TASK_DONE,
-    TITLE,
-};
+use crate::graphite::{mono, Tone, BASE, CLEAR, HAIR, META, OFF, PANEL, SIGNAL, TASK_DONE, TITLE};
+use crate::project_glyph::project_glyph;
 use crate::ui::{age, icon_control_tx, session_mosaic, type_glyph};
-use rune::{el, row, Cx, Key, LineCap, ScrollFade, ScrollSpec, Shape};
+use rune::{row, Cx, Key, LineCap, ScrollFade, ScrollSpec, Shape};
 
 const MARK: f32 = 14.;
 const FRAME_INSET: f32 = 8.;
@@ -33,16 +31,6 @@ fn mark(glyph: El, height: f32) -> El {
     row().w(MARK).h(height).center().child(glyph)
 }
 
-fn chip(value: impl Into<String>, tone: Tone) -> El {
-    row()
-        .h(18.)
-        .px(6.)
-        .center_y()
-        .radius(5.)
-        .fill(paint(NEUTRAL_BADGE))
-        .child(ink(value, 11., 500., 16., tone))
-}
-
 fn selected_project(p: &Projects) -> Option<&Summary> {
     let path = p.selected.as_ref()?;
     p.list.iter().find(|project| &project.path == path)
@@ -60,19 +48,25 @@ fn segment(key: &str, title: &str, count: usize, active: bool, command: &'static
         .checked(active)
         .focusable(true)
         .press_on_return()
-        .radius(6.)
-        .fill(paint(if active { SELECTED } else { CLEAR }))
+        .radius(4.)
+        .fill(paint(if active { SEGMENT } else { CLEAR }))
         .border(1., paint(if active { LINE } else { CLEAR }))
         .hover_fill(paint(SELECTED))
-        .focus_ring(2., 0., paint(ACCENT))
+        .frame_motion(rune::Anim::INSTANT)
+        .focus_ring(g::FOCUS_WIDTH, 0., g::paint(g::FOCUS))
         .child(ink(
             title,
             12.5,
             500.,
             20.,
-            if active { TITLE } else { SECONDARY },
+            if active { ACCENT } else { SECONDARY },
         ))
-        .child(fact(count.to_string(), 20., META))
+        .child(
+            row()
+                .w(24.)
+                .justify_end()
+                .child(g::caption(count.to_string(), if active { TITLE } else { META }).truncate()),
+        )
         .on_press(move |s: &mut State, tx: &mut rune::Tx| {
             s.projects.reader = true;
             keyboard(s, command, tx);
@@ -81,36 +75,35 @@ fn segment(key: &str, title: &str, count: usize, active: bool, command: &'static
 }
 
 pub(crate) fn header(s: &State, compact: bool) -> Option<El> {
+    context_header(s, compact, false)
+}
+
+fn context_header(s: &State, compact: bool, stacked: bool) -> Option<El> {
     let p = &s.projects;
     let project = selected_project(p)?;
-    let mut header = row().key("projects-context").min_w(0.).center_y();
-    if compact {
-        let back = if s.has_session_history_origin() {
-            "Back to inbox card"
-        } else {
-            "Back to all projects"
-        };
-        header = header.h(36.).min_h(36.).pl(8.).pr(CONTENT_INSET).child(
-            row()
-                .key("projects-back")
-                .role("button")
-                .label(back)
-                .help(format!("{back} (h or Esc)"))
-                .size(22., 28.)
-                .center()
-                .radius(6.)
-                .hover_fill(paint(SELECTED))
-                .focusable(true)
-                .press_on_return()
-                .focus_ring(2., 0., paint(ACCENT))
-                .child(stroke(CHEVRON_LEFT, ACCENT))
-                .on_press(|s: &mut State, tx: &mut rune::Tx| {
-                    keyboard(s, "h", tx);
-                }),
-        );
+    let back = if s.has_session_history_origin() {
+        "Back to inbox card"
     } else {
-        header = header.grow(1.).h_full();
-    }
+        "Back to all projects"
+    };
+    let back_control = || {
+        row()
+            .key("projects-back")
+            .role("button")
+            .label(back)
+            .help(format!("{back} (h or Esc)"))
+            .size(28., 28.)
+            .center()
+            .radius(4.)
+            .hover_fill(paint(SELECTED))
+            .focusable(true)
+            .press_on_return()
+            .focus_ring(g::FOCUS_WIDTH, 0., g::paint(g::FOCUS))
+            .child(stroke(CHEVRON_LEFT, ACCENT))
+            .on_press(|s: &mut State, tx: &mut rune::Tx| {
+                keyboard(s, "h", tx);
+            })
+    };
     let (tasks, sessions) =
         p.detail
             .as_ref()
@@ -125,69 +118,109 @@ pub(crate) fn header(s: &State, compact: bool) -> Option<El> {
                     d.sessions.len(),
                 )
             });
-    let mut spacer = el().grow(1.).min_w(8.).h_full();
-    if !compact {
-        spacer = spacer.window_drag();
-    }
     let group = project.group(s.now().timestamp_millis());
-    let attention = s.project_attention(&project.path).count();
-    let needs_you = attention > 0;
-    let state_tone = if needs_you { SIGNAL } else { SECONDARY };
+    let needs_you = s.project_attention(&project.path).next().is_some();
+    let tone = if needs_you || group == work::Group::Forgotten {
+        SIGNAL
+    } else {
+        SECONDARY
+    };
     let state_label = if needs_you {
         format!("{} · needs you", group.title())
     } else {
         group.title().into()
     };
-    Some(
+    let mut title = row().shrink().min_w(0.).gap(8.).center_y();
+    if let Some(glyph) = project_glyph(&project.path) {
+        title = title.child(glyph.key("projects-title-glyph"));
+    }
+    let title = title
+        .child(
+            ink(&project.name, 14., 600., 20., TITLE)
+                .key("projects-title")
+                .shrink()
+                .min_w(0.)
+                .truncate()
+                .help(&project.name),
+        )
+        .child(
+            row()
+                .key(work::STATE_CHIP)
+                .h(28.)
+                .px(6.)
+                .gap(2.)
+                .center_y()
+                .radius(4.)
+                .role("button")
+                .label(&state_label)
+                .help("Change work state")
+                .focusable(true)
+                .press_on_return()
+                .hover_fill(paint(SELECTED))
+                .focus_ring(g::FOCUS_WIDTH, 0., g::paint(g::FOCUS))
+                .child(g::caption(state_label.to_uppercase(), tone))
+                .child(stroke(CHEVRON_DOWN, tone))
+                .on_press(work::open_status),
+        );
+    let tabs = row()
+        .key("projects-switch")
+        .gap(2.)
+        .child(segment(
+            "projects-tasks-tab",
+            "Tasks",
+            tasks,
+            p.tab == Tab::Tasks,
+            "t",
+        ))
+        .child(segment(
+            "projects-sessions-tab",
+            "Sessions",
+            sessions,
+            p.tab == Tab::Sessions,
+            "m",
+        ));
+
+    if stacked {
+        return Some(
+            col()
+                .key("projects-context")
+                .w_full()
+                .fill(paint(BASE))
+                .child(
+                    row()
+                        .h(36.)
+                        .pl(8.)
+                        .pr(CONTENT_INSET)
+                        .center_y()
+                        .child(back_control())
+                        .child(title),
+                )
+                .child(row().h(36.).px(CONTENT_INSET).center_y().child(tabs))
+                .child(seam(0., 0., HAIR)),
+        );
+    }
+
+    let header = row().key("projects-context").min_w(0.).gap(8.).center_y();
+    Some(if compact {
         header
-            .child(
-                row()
-                    .min_w(0.)
-                    .shrink()
-                    .gap(8.)
-                    .center_y()
-                    .child(
-                        ink(&project.name, 13., 600., 18., TITLE)
-                            .key("projects-title")
-                            .truncate()
-                            .help(&project.name),
-                    )
-                    .child(
-                        chip(&state_label, state_tone)
-                            .gap(2.)
-                            .child(stroke(CHEVRON_DOWN, state_tone))
-                            .key(work::STATE_CHIP)
-                            .role("button")
-                            .label(&state_label)
-                            .help("Change work state")
-                            .focusable(true)
-                            .press_on_return()
-                            .hover_fill(paint(SELECTED))
-                            .focus_ring(2., 0., paint(ACCENT))
-                            .on_press(work::open_status),
-                    ),
-            )
-            .child(spacer)
-            .child(
-                row()
-                    .key("projects-switch")
-                    .gap(2.)
-                    .child(segment(
-                        "projects-tasks-tab",
-                        "Tasks",
-                        tasks,
-                        p.tab == Tab::Tasks,
-                        "t",
-                    ))
-                    .child(segment(
-                        "projects-sessions-tab",
-                        "Sessions",
-                        sessions,
-                        p.tab == Tab::Sessions,
-                        "m",
-                    )),
-            ),
-    )
+            .h(36.)
+            .min_h(36.)
+            .pl(8.)
+            .pr(CONTENT_INSET)
+            .fill(paint(BASE))
+            .child(back_control())
+            .child(title)
+            .child(el().grow(1.).min_w(0.))
+            .child(tabs)
+            .child(seam(0., 0., HAIR))
+    } else {
+        header
+            .grow(1.)
+            .h_full()
+            .child(title)
+            .child(el().grow(1.).min_w(8.).h_full().window_drag())
+            .child(tabs)
+    })
 }
 
 pub(crate) fn open_control(s: &State, compact: bool) -> Option<El> {
@@ -197,7 +230,10 @@ pub(crate) fn open_control(s: &State, compact: bool) -> Option<El> {
     }
     Some(icon_control_tx(
         "projects-open-session",
-        "Open session externally",
+        &keyboard::open_target(s).map_or_else(
+            || "Open session externally".to_owned(),
+            |session| format!("Open session externally · {}", crate::ui::session_host::label(&session.id)),
+        ),
         "M8.8 2.5h4.7v4.7M13.5 2.5 7 9M6.5 4H3v9h9V9.5",
         false,
         keyboard::open_target(s).is_some(),
@@ -210,66 +246,67 @@ pub(crate) fn open_control(s: &State, compact: bool) -> Option<El> {
 fn selection(selected: bool) -> El {
     col()
         .w_full()
-        .radius(8.)
+        .radius(4.)
         .fill(paint(if selected { SELECTED } else { CLEAR }))
         .border(1., paint(if selected { LINE } else { CLEAR }))
         .hover_fill(paint(SELECTED))
         .focusable(true)
-        .focus_ring(2., 0., paint(ACCENT))
+        .focus_ring(g::FOCUS_WIDTH, 0., g::paint(g::FOCUS))
         .frame_motion(rune::Anim::INSTANT)
 }
 
 fn task_icon(rank: u8, size: f32, dim: bool) -> El {
-    // Draw the same ring, half-filled ring and check at both optical sizes.
-    let u = size / 14.;
-    let center = size / 2.;
-    let point = |x: f32, y: f32| [x * u, y * u];
-    let circle = |radius: f32, start: f32, end: f32| -> Vec<[f32; 2]> {
-        (0..=48)
-            .map(|i| {
-                let a = start + (end - start) * i as f32 / 48.;
-                [center + radius * u * a.cos(), center + radius * u * a.sin()]
-            })
-            .collect()
-    };
-    use std::f32::consts::{FRAC_PI_2, TAU};
-    let tone = if dim {
-        paint(OFF).alpha(0.75)
+    let tone = paint(if dim {
+        OFF
     } else {
-        paint(match rank {
+        match rank {
             0 => ACCENT,
             2 => TASK_DONE,
-            _ => OFF,
-        })
-    };
-    let shape = if rank == 2 {
-        Shape::new().fill(circle(6.75, 0., TAU), tone).stroke(
-            vec![point(4., 7.2), point(6.1, 9.3), point(10., 5.1)],
-            1.6 * u,
-            paint(PANEL),
-        )
-    } else {
-        let ring = Shape::new().stroke(circle(6., 0., TAU), 1.5 * u, tone);
-        if rank == 0 {
-            ring.fill(circle(4., FRAC_PI_2, 3. * FRAC_PI_2), tone)
-        } else {
-            ring
+            _ => META,
         }
-    };
+    });
+    let u = size / 14.;
+    let point = |x, y| [x * u, y * u];
+    let mut shape = Shape::new();
+    if rank == 2 {
+        shape = shape.stroke(
+            vec![point(2.7, 7.3), point(5.6, 10.2), point(11.3, 4.2)],
+            1.45 * u,
+            tone,
+        );
+    } else {
+        shape = shape.stroke(
+            vec![
+                point(2., 2.),
+                point(12., 2.),
+                point(12., 12.),
+                point(2., 12.),
+                point(2., 2.),
+            ],
+            1.25 * u,
+            tone,
+        );
+        if rank == 0 {
+            shape = shape.fill(
+                vec![point(4., 4.), point(7., 4.), point(7., 10.), point(4., 10.)],
+                tone,
+            );
+        }
+    }
     el().size(size, size).shape(shape)
 }
 
 fn state_tone(status: &str) -> Tone {
     match status {
         "waiting" => SIGNAL,
-        "working" => OK,
+        "working" => ACCENT,
         _ => META,
     }
 }
 
 fn state_mark(status: &str, waiting_size: f32) -> El {
     match status {
-        "working" => el().size(8., 8.).radius(4.).fill(paint(OK)),
+        "working" => el().size(7., 7.).radius(1.).fill(paint(ACCENT)),
         "waiting" => {
             let half = waiting_size / 2.;
             el().size(waiting_size, waiting_size)
@@ -283,20 +320,7 @@ fn state_mark(status: &str, waiting_size: f32) -> El {
                     paint(SIGNAL),
                 ))
         }
-        _ => el().size(7., 7.).radius(3.5).border(1.3, paint(OFF)),
-    }
-}
-
-fn project_mark(status: &str) -> El {
-    let tone = match status {
-        "done" | "backlog" => OFF,
-        "waiting" | "blocked" => SIGNAL,
-        _ => ACCENT,
-    };
-    if status == "done" {
-        stroke("M4 8.5 6.7 11 12 5.4", tone)
-    } else {
-        el().size(6.5, 6.5).radius(3.25).fill(paint(tone))
+        _ => el().size(7., 7.).radius(1.).border(1., paint(OFF)),
     }
 }
 
@@ -309,13 +333,17 @@ fn count_cell(rank: u8, kind: &str, value: u64, path: &str) -> El {
         .gap(4.)
         .child(task_icon(rank, 11., value == 0))
         .child(
-            fact(value.to_string(), 16., META)
-                .truncate()
-                .color(if value == 0 {
-                    paint(OFF).alpha(0.75)
+            g::caption(
+                value.to_string(),
+                if value == 0 {
+                    META
+                } else if rank == 0 {
+                    ACCENT
                 } else {
-                    paint(META)
-                }),
+                    TITLE
+                },
+            )
+            .truncate(),
         )
 }
 
@@ -364,7 +392,8 @@ fn catalog_row(
         }
     }
     if attention > 0 {
-        counts = counts.child(fact(format!("needs you · {attention}"), 16., SIGNAL).truncate());
+        desc.push_str(&format!(", {attention} need your attention"));
+        counts = counts.child(g::caption(format!("NEEDS YOU · {attention}"), SIGNAL).truncate());
     }
     let group = project.group(now);
     let trailing = if group == work::Group::Parked {
@@ -376,7 +405,38 @@ fn catalog_row(
     } else {
         age(project.activity_at, now)
     };
-    selection(selected)
+    let title = row()
+        .gap(8.)
+        .w_full()
+        .child(
+            row().size(20., 18.).center().child(
+                project_glyph(&path)
+                    .map(|glyph| glyph.key(format!("project-glyph-{path}")))
+                    .unwrap_or_else(el),
+            ),
+        )
+        .child(
+            ink(
+                &project.name,
+                14.,
+                550.,
+                18.,
+                if group.finished() { SECONDARY } else { TITLE },
+            )
+            .key(format!("project-title-{path}"))
+            .grow(1.)
+            .min_w(0.)
+            .min_h(18.)
+            .max_lines(2),
+        )
+        .child(
+            fact(&trailing, 18., META)
+                .key(format!("project-age-{path}"))
+                .max_w(110.)
+                .truncate()
+                .help_when_truncated(trailing),
+        );
+    let mut item = selection(selected)
         .key(key.clone())
         .px(FRAME_INSET)
         .py(7.)
@@ -400,42 +460,21 @@ fn catalog_row(
                 keyboard::focus_reader(s, tx);
             }
         })
-        .child(
-            row()
-                .gap(MARK)
-                .w_full()
-                .child(mark(
-                    if attention > 0 {
-                        state_mark("waiting", 8.)
-                    } else if group == work::Group::Forgotten {
-                        el().size(8., 8.).radius(4.).border(1.3, paint(SIGNAL))
-                    } else if group == work::Group::Parked {
-                        stroke("M6 4v8M10 4v8", META)
-                    } else {
-                        project_mark(&group.title().to_ascii_lowercase())
-                    },
-                    18.,
-                ))
-                .child(
-                    ink(
-                        &project.name,
-                        13.,
-                        500.,
-                        18.,
-                        if group.finished() { META } else { TITLE },
-                    )
-                    .key(format!("project-title-{}", project.path))
-                    .grow(1.)
-                    .min_w(0.)
-                    .min_h(18.)
-                    .max_lines(2),
-                ),
-        )
-        .child(
-            counts
-                .child(el().grow(1.).min_w(0.))
-                .child(fact(trailing, 16., META).key(format!("project-age-{}", project.path))),
-        )
+        .child(title)
+        .child(counts);
+    if !selected {
+        item = item.child(seam(FRAME_INSET + TEXT_INDENT, FRAME_INSET, HAIR));
+    }
+    if attention > 0 {
+        item = item.child(
+            el().w(2.)
+                .fill(paint(SIGNAL))
+                .radius(1.)
+                .pin(Some(0.), Some(7.), None, Some(7.))
+                .a11y_hidden(),
+        );
+    }
+    item
 }
 
 fn catalog(s: &State, width: f32) -> El {
@@ -452,16 +491,12 @@ fn catalog(s: &State, width: f32) -> El {
             .pb(4.)
             .gap(8.)
             .center_y()
-            .child(ink("Projects", 15., 600., 20., TITLE))
-            .child(fact(
-                if p.loaded {
-                    (p.list.len() - done - dropped).to_string()
-                } else {
-                    String::new()
-                },
-                20.,
-                META,
-            ))
+            .child(ink("Projects", 19., 620., 24., TITLE))
+            .child(if p.loaded {
+                g::display_count(p.list.len() - done - dropped, ACCENT).key("project-total")
+            } else {
+                el()
+            })
             .child(el().grow(1.))
             .child(icon_control_tx(
                 "project-create-open",
@@ -474,7 +509,10 @@ fn catalog(s: &State, width: f32) -> El {
     );
     let message = if !p.loaded {
         Some(if let Some(error) = &p.list_error {
-            format!("Projects unavailable: {error}\nUse Refresh in the toolbar to retry.")
+            format!(
+                "Projects unavailable: {}\nUse Refresh in the toolbar to retry.",
+                g::system_copy(error)
+            )
         } else {
             "Loading projects…".into()
         })
@@ -499,17 +537,19 @@ fn catalog(s: &State, width: f32) -> El {
                 .pl(FRAME_INSET)
                 .pt(10.)
                 .pb(4.)
+                .pr(FRAME_INSET)
                 .gap(8.)
-                .child(fact(
-                    group.title(),
-                    16.,
-                    if group == work::Group::Forgotten {
-                        SIGNAL
-                    } else {
-                        META
+                .center_y()
+                .child(g::caption(
+                    group.title().to_uppercase(),
+                    match group {
+                        work::Group::Forgotten => SIGNAL,
+                        work::Group::Active => ACCENT,
+                        _ => META,
                     },
                 ))
-                .child(fact(rows.len().to_string(), 16., META)),
+                .child(el().grow(1.).h(1.).fill(paint(HAIR)).a11y_hidden())
+                .child(g::caption(rows.len().to_string(), META)),
         );
         for project in rows {
             entries = entries.child(catalog_row(
@@ -539,10 +579,16 @@ fn catalog(s: &State, width: f32) -> El {
                 .expanded(p.work.expanded)
                 .focusable(true)
                 .press_on_return()
-                .border(1., paint(LINE))
-                .focus_ring(2., 0., paint(ACCENT))
+                .fill(paint(PANEL))
+                .focus_ring(g::FOCUS_WIDTH, 0., g::paint(g::FOCUS))
                 .hover_fill(paint(SELECTED))
                 .h(35.)
+                .child(
+                    el().h(1.)
+                        .fill(paint(HAIR))
+                        .pin(Some(0.), Some(0.), Some(0.), None)
+                        .a11y_hidden(),
+                )
                 .center_y()
                 .pl(CONTENT_INSET)
                 .gap(8.)
@@ -555,8 +601,8 @@ fn catalog(s: &State, width: f32) -> El {
                     },
                     META,
                 ))
-                .child(fact(format!("Done {done}"), 18., META))
-                .child(fact(format!("Dropped {dropped}"), 18., META)),
+                .child(g::caption(format!("DONE {done}"), META))
+                .child(g::caption(format!("DROPPED {dropped}"), META)),
         );
     }
     queue
@@ -574,7 +620,9 @@ fn enter(event: &rune::KeyEvent) -> bool {
 fn task_session_line(owners: &[&Session], task_key: &str) -> El {
     let session = owners[0];
     let tone = state_tone(&session.status);
-    let description = format!("Go to session: {} · {}", session.name(), session.status);
+    let name = session.display_name();
+    let host = crate::ui::session_host::label(&session.id);
+    let description = format!("Go to session: {name} · {host} · {}", session.status);
     let key = task_key.to_owned();
     let mut line = row()
         .key(format!("{task_key}-session"))
@@ -585,17 +633,28 @@ fn task_session_line(owners: &[&Session], task_key: &str) -> El {
         .label(&description)
         .help(description)
         .on_press(move |s: &mut State, tx: &mut rune::Tx| keyboard::jump(s, &key, tx))
-        .child(session_mosaic(&session.id, session.name()))
-        .child(ink(session.name(), 12.5, 400., 18., SECONDARY).truncate())
+        .child(session_mosaic(&session.id, &name))
+        .child(g::caption(host, SECONDARY).max_w(100.).truncate())
+        .child(
+            ink(&name, 12.5, 500., 18., SECONDARY)
+                .shrink()
+                .min_w(0.)
+                .truncate(),
+        )
         .child(
             row()
                 .gap(5.)
                 .center_y()
                 .child(state_mark(&session.status, 8.))
-                .child(fact(&session.status, 18., tone)),
+                .child(g::caption(session.status.to_uppercase(), tone)),
         );
     if let Some(goal) = &session.goal {
-        line = line.child(fact(format!("· goal {}", label(&goal.status)), 18., META));
+        line = line.child(
+            fact(format!("· goal {}", label(&goal.status)), 18., META)
+                .shrink()
+                .min_w(0.)
+                .truncate(),
+        );
     }
     if owners.len() > 1 {
         line = line.child(fact(format!("+{}", owners.len() - 1), 18., META));
@@ -637,6 +696,7 @@ fn task_row(p: &Projects, task: &Task, detail: &Detail) -> El {
         .py(6.)
         .role("button")
         .label(format!("{} · {}", task.title, task.id))
+        .help(format!("{} · {}", task.title, task.id))
         .on_focus_change({
             let key = key.clone();
             move |s: &mut State, focused, _| {
@@ -675,9 +735,9 @@ fn task_row(p: &Projects, task: &Task, detail: &Detail) -> El {
                     ink(
                         &task.title,
                         14.,
-                        400.,
+                        480.,
                         20.,
-                        if rank == 2 { META } else { TITLE },
+                        if rank == 2 { SECONDARY } else { TITLE },
                     )
                     .grow(1.)
                     .min_w(0.)
@@ -687,6 +747,9 @@ fn task_row(p: &Projects, task: &Task, detail: &Detail) -> El {
                 .child(
                     fact(&task.id, 20., META)
                         .h(20.)
+                        .max_w(106.)
+                        .truncate()
+                        .help_when_truncated(&task.id)
                         .self_start()
                         .key(format!("{key}-id")),
                 ),
@@ -702,10 +765,13 @@ fn task_row(p: &Projects, task: &Task, detail: &Detail) -> El {
                 .ml(TEXT_INDENT),
         );
     }
+    if !selected {
+        item = item.child(seam(FRAME_INSET + TEXT_INDENT, FRAME_INSET, HAIR));
+    }
     item
 }
 
-fn group_heading(title: &str, count: usize, unclaimed: usize) -> El {
+fn group_heading(title: &str, count: usize, unclaimed: usize, tone: Tone) -> El {
     let mut header = row()
         .h(36.)
         .pt(12.)
@@ -713,13 +779,11 @@ fn group_heading(title: &str, count: usize, unclaimed: usize) -> El {
         .px(FRAME_INSET)
         .gap(8.)
         .center_y()
-        .child(ink(title, 15., 600., 20., TITLE))
-        .child(fact(count.to_string(), 20., META));
+        .child(g::caption(title.to_uppercase(), tone))
+        .child(g::caption(count.to_string(), META))
+        .child(el().grow(1.).h(1.).fill(paint(HAIR)).a11y_hidden());
     if unclaimed > 0 {
-        header =
-            header
-                .child(el().grow(1.))
-                .child(fact(format!("{unclaimed} unclaimed"), 20., META));
+        header = header.child(g::caption(format!("{unclaimed} UNCLAIMED"), META));
     }
     header
 }
@@ -771,8 +835,8 @@ fn tasks(p: &Projects, detail: &Detail) -> El {
                                 row()
                                     .center_y()
                                     .gap(8.)
-                                    .child(ink(title, 15., 600., 20., TITLE))
-                                    .child(fact(tasks.len().to_string(), 20., META)),
+                                    .child(g::caption(title.to_uppercase(), SECONDARY))
+                                    .child(g::caption(tasks.len().to_string(), META)),
                             ),
                     ),
             );
@@ -785,7 +849,8 @@ fn tasks(p: &Projects, detail: &Detail) -> El {
             } else {
                 0
             };
-            list = list.child(group_heading(title, tasks.len(), unclaimed));
+            let tone = if rank == 0 { ACCENT } else { SECONDARY };
+            list = list.child(group_heading(title, tasks.len(), unclaimed, tone));
         }
         for task in tasks {
             list = list.child(task_row(p, task, detail));
@@ -794,64 +859,39 @@ fn tasks(p: &Projects, detail: &Detail) -> El {
     list
 }
 
-fn session_row(p: &Projects, session: &Session, captain: bool, main: bool) -> El {
+fn session_row(s: &State, session: &Session, captain: bool, main: bool) -> El {
+    let p = &s.projects;
     let id = session.id.clone();
     let key = keyboard::session_key(&id);
     let selected = keyboard::recipient(p).is_some_and(|s| s.id == id);
     let expanded = p.history.expanded(&id);
-    let mut title = row().h(20.).center_y().grow(1.).min_w(0.).gap(8.);
-    if captain {
-        title = title.child(
-            fact("Captain", 20., ACCENT)
-                .key(format!("captain-session-{id}"))
-                .help("Designated project captain"),
+    let name = session.display_name();
+    let stream = g::system_copy("Captain");
+    let host = crate::ui::session_host::label(&id);
+    let status = session.status.to_uppercase();
+    let state = row()
+        .w(78.)
+        .h(28.)
+        .gap(5.)
+        .center_y()
+        .justify_end()
+        .key(format!("{key}-state"))
+        .child(state_mark(&session.status, 8.))
+        .child(
+            g::caption(&status, state_tone(&session.status))
+                .truncate()
+                .help(&status),
         );
-    }
-    if main {
-        title = title.child(
-            fact("Main", 20., ACCENT)
-                .key(format!("main-session-{id}"))
-                .help("Project orchestrator"),
-        );
-    }
-    title = title.child(ink(session.name(), 14., 400., 20., TITLE).truncate());
-    let mut trailing = row().gap(8.).center_y();
-    let host = session.remote_host();
-    if let Some(host) = &host {
-        trailing = trailing.child(
-            chip(host, SECONDARY)
-                .key(format!("{key}-host"))
-                .help(format!("Verified session on {host}")),
-        );
-    }
-    if let Some(goal) = &session.goal {
-        let tone = match goal.status.as_str() {
-            "active" => OK,
-            "paused" => SIGNAL,
-            _ => SECONDARY,
-        };
-        trailing = trailing
-            .child(chip(format!("goal {}", label(&goal.status)), tone).key(format!("{key}-goal")));
-    }
-    trailing = trailing.child(
-        row()
-            .w(52.)
-            .h(20.)
-            .center_y()
-            .justify_end()
-            .key(format!("{key}-state"))
-            .child(fact(&session.status, 20., state_tone(&session.status))),
-    );
     let disclosure_key = session_history::disclosure_key(&id);
     let disclosure = row()
         .key(disclosure_key.clone())
-        .size(24., 20.)
+        .size(28., 28.)
         .center()
         .role("button")
         .label(format!(
             "{} history for {}",
             if expanded { "Hide" } else { "Show" },
-            session.name()
+            name
         ))
         .help("Toggle session history")
         .expanded(expanded)
@@ -859,7 +899,7 @@ fn session_row(p: &Projects, session: &Session, captain: bool, main: bool) -> El
         .press_on_return()
         .radius(5.)
         .hover_fill(paint(SEGMENT))
-        .focus_ring(2., 0., paint(ACCENT))
+        .focus_ring(g::FOCUS_WIDTH, 0., g::paint(g::FOCUS))
         .child(stroke(
             if expanded {
                 CHEVRON_DOWN
@@ -877,12 +917,18 @@ fn session_row(p: &Projects, session: &Session, captain: bool, main: bool) -> El
             }
         });
     let first = row()
-        .h(20.)
+        .h(28.)
         .center_y()
-        .gap(MARK)
-        .child(mark(state_mark(&session.status, 10.), 20.))
-        .child(title)
-        .child(trailing)
+        .gap(8.)
+        .child(mark(session_mosaic(&session.id, &name), 28.).mr(6.))
+        .child(
+            ink(&name, 14., 520., 20., TITLE)
+                .grow(1.)
+                .min_w(0.)
+                .truncate()
+                .help_when_truncated(&name),
+        )
+        .child(state)
         .child(disclosure);
     let external_key = key.clone();
     let mut item = selection(selected)
@@ -891,13 +937,15 @@ fn session_row(p: &Projects, session: &Session, captain: bool, main: bool) -> El
         .py(6.)
         .role("button")
         .label(format!(
-            "{}{}{} · {}{}",
-            if captain { "Captain · " } else { "" },
+            "{}{}{} · {} · {host}",
+            if captain {
+                format!("{stream} · ")
+            } else {
+                String::new()
+            },
             if main { "Main · " } else { "" },
-            session.name(),
+            name,
             session.status,
-            host.as_deref()
-                .map_or_else(String::new, |host| format!(" · {host}"))
         ))
         .help(if keyboard::local_session(session) {
             "Enter to open session externally"
@@ -928,14 +976,71 @@ fn session_row(p: &Projects, session: &Session, captain: bool, main: bool) -> El
             }
         })
         .child(first);
+    {
+        let mut metadata = row().ml(TEXT_INDENT).h(24.).gap(8.).min_w(0.).center_y()
+            .child(g::caption(&host, SECONDARY)
+                .max_w(112.)
+                .truncate()
+                .key(format!("project-session-{}-host", session.id))
+                .help(&host));
+        if captain {
+            metadata = metadata.child(
+                g::caption(stream.to_uppercase(), ACCENT)
+                    .key(format!("captain-session-{}", session.id))
+                    .help("Designated Stream for this project"),
+            );
+        }
+        if main {
+            metadata = metadata.child(
+                g::caption("MAIN", SECONDARY)
+                    .key(format!("main-session-{}", session.id))
+                    .help("Project orchestrator"),
+            );
+        }
+        if let Some(goal) = &session.goal {
+            let tone = match goal.status.as_str() {
+                "active" => ACCENT,
+                "paused" => SIGNAL,
+                _ => META,
+            };
+            metadata = metadata.child(
+                g::caption(format!("GOAL {}", label(&goal.status).to_uppercase()), tone)
+                    .shrink().min_w(0.).truncate()
+                    .key(format!("project-session-{}-goal", session.id)),
+            );
+        }
+        if let Some(action) = s.session_action(&session.id) {
+            let target = session.id.clone();
+            metadata = metadata.child(el().grow(1.)).child(
+                row()
+                    .key(format!("session-settlement-{target}"))
+                    .h(24.).px(6.).center().radius(5.)
+                    .role("button")
+                    .label(format!("{action} session: {name} · {host}"))
+                    .help(format!("{action} session · ⇧⌘S. New Inbox posts restore it automatically."))
+                    .focusable(true).press_on_return()
+                    .hover_fill(paint(SEGMENT))
+                    .focus_ring(g::FOCUS_WIDTH, 0., g::paint(g::FOCUS))
+                    .child(g::caption(action, ACCENT))
+                    .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+                        tx.instant();
+                        s.toggle_session_settled(&target);
+                    }),
+            );
+        }
+        item = item.child(metadata);
+    }
     if let Some(goal) = &session.goal {
         item = item.child(
             ink(&goal.objective, 12.5, 400., 18., SECONDARY)
                 .h(36.)
                 .ml(TEXT_INDENT)
                 .max_lines(2)
-                .help(&goal.objective),
+                .help_when_truncated(&goal.objective),
         );
+    }
+    if !selected {
+        item = item.child(seam(FRAME_INSET + TEXT_INDENT, FRAME_INSET, HAIR));
     }
     let mut section = col()
         .key(format!("project-session-section-{}", session.id))
@@ -950,10 +1055,10 @@ fn session_row(p: &Projects, session: &Session, captain: bool, main: bool) -> El
 fn overview(context: &work::WorkContext) -> El {
     let mut why = col()
         .key("project-work-context")
-        .radius(8.)
+        .radius(4.)
         .px(8.)
         .py(3.)
-        .fill(paint(CARD))
+        .fill(paint(BASE))
         .border(1., paint(LINE));
     for (field, key) in [
         (work::Field::Goal, work::GOAL),
@@ -980,22 +1085,24 @@ fn overview(context: &work::WorkContext) -> El {
                 .label(format!("{}: {title}", field.label()))
                 .focusable(true)
                 .press_on_return()
-                .radius(6.)
+                .radius(4.)
                 .hover_fill(paint(SELECTED))
-                .focus_ring(2., 0., paint(ACCENT))
+                .focus_ring(g::FOCUS_WIDTH, 0., g::paint(g::FOCUS))
                 .on_focus_change(move |s: &mut State, focused, _| {
                     if focused {
                         row_target(s, key);
                     }
                 })
                 .on_press(move |s: &mut State, tx: &mut rune::Tx| work::open_context(s, field, tx))
-                .child(fact(field.label(), 18., META).w(62.))
+                .child(g::caption(field.label().to_uppercase(), META).w(66.))
                 .child(detail)
                 .child(
                     fact(line.map_or("—", |line| line.source.as_str()), 18., META)
-                        .max_w(112.)
-                        .truncate(),
-                ),
+                        .max_w(104.)
+                        .truncate()
+                        .help_when_truncated(line.map_or("—", |line| line.source.as_str())),
+                )
+                .child(stroke(CHEVRON_RIGHT, META)),
         );
     }
     col()
@@ -1008,7 +1115,7 @@ fn overview(context: &work::WorkContext) -> El {
             col()
                 .key("project-work-done-when")
                 .gap(3.)
-                .child(fact("Done when", 18., META))
+                .child(g::caption("DONE WHEN", META))
                 .child(
                     ink(
                         context.done_when.as_deref().unwrap_or("None set"),
@@ -1035,7 +1142,7 @@ fn needs_you(s: &State, path: &str) -> Option<El> {
         .px(CONTENT_INSET)
         .pt(10.)
         .gap(4.)
-        .child(fact(format!("Needs you · {}", requests.len()), 18., SIGNAL));
+        .child(group_heading("Needs you", requests.len(), 0, SIGNAL).px(0.));
     for (id, request) in requests {
         let title = request["body"]
             .as_str()
@@ -1062,8 +1169,9 @@ fn needs_you(s: &State, path: &str) -> Option<El> {
                 .press_on_return()
                 .radius(5.)
                 .hover_fill(paint(SELECTED))
-                .focus_ring(2., 0., paint(ACCENT))
+                .focus_ring(g::FOCUS_WIDTH, 0., g::paint(g::FOCUS))
                 .child(type_glyph(request, true, false).key(format!("project-request-type-{id}")))
+                .child(seam(22., 0., HAIR))
                 .child(ink(title, 13., 450., 18., BODY).grow(1.).min_w(0.).wrap())
                 .child(fact(elapsed, 18., META).key(format!("project-request-age-{id}")))
                 .on_focus_change(move |s: &mut State, focused, _| {
@@ -1104,7 +1212,8 @@ fn reader(s: &State, compact: bool, cx: &Cx<State>) -> El {
         );
     };
     if compact {
-        pane = pane.child(header(s, true).unwrap());
+        let stacked = crate::ui::reader_width(s, cx.window_size().0, true) < 440.;
+        pane = pane.child(context_header(s, true, stacked).unwrap());
     }
     let preview = showing_preview(s);
     let with_composer = !preview && session_actions::composer_available(s);
@@ -1131,7 +1240,10 @@ fn reader(s: &State, compact: bool, cx: &Cx<State>) -> El {
                 .px(CONTENT_INSET)
                 .py(8.)
                 .gap(8.)
-                .child(small(format!("Details unavailable: {error}")))
+                .child(small(format!(
+                    "Details unavailable: {}",
+                    g::system_copy(error)
+                )))
                 .child(
                     button("projects-detail-retry", "Retry details", false)
                         .on_press(move |s: &mut State| select(s, path.clone())),
@@ -1139,7 +1251,7 @@ fn reader(s: &State, compact: bool, cx: &Cx<State>) -> El {
         );
     }
     if let Some(warning) = p.detail.as_ref().and_then(|detail| detail.warning.as_ref()) {
-        content = content.child(small(warning.clone()).px(CONTENT_INSET).py(8.));
+        content = content.child(small(g::system_copy(warning)).px(CONTENT_INSET).py(8.));
     }
     if p.tab == Tab::Tasks {
         if let Some(context) = p
@@ -1171,7 +1283,7 @@ fn reader(s: &State, compact: bool, cx: &Cx<State>) -> El {
                 && project.work_state(s.now().timestamp_millis()) == work::WorkState::Active
             {
                 content = content.child(
-                    small(session_actions::captain_notice(p))
+                    small(session_actions::stream_notice(p))
                         .key("project-captain-unavailable")
                         .px(CONTENT_INSET)
                         .pt(8.),
@@ -1186,9 +1298,14 @@ fn reader(s: &State, compact: bool, cx: &Cx<State>) -> El {
                 );
             }
             let mut rows = col().w_full().px(FRAME_INSET).pt(4.);
-            for session in keyboard::sessions(detail) {
+            let ordered = keyboard::ordered_sessions(s, detail);
+            let count = ordered.iter().filter(|row| s.session_settled(&row.id)).count();
+            for (index, session) in ordered.into_iter().enumerate() {
+                if index + count == detail.sessions.len() {
+                    rows = rows.child(group_heading("Settled", count, 0, SECONDARY));
+                }
                 rows = rows.child(session_row(
-                    p,
+                    s,
                     session,
                     detail.captain_id() == Some(session.id.as_str()),
                     detail.main_session_id.as_ref() == Some(&session.id),

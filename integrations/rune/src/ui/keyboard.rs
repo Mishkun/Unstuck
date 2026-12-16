@@ -4,6 +4,7 @@ use rune::{Key, KeyEvent, Tx};
 pub(super) type Hint = (&'static str, &'static str);
 const GLOBAL: &[Hint] = &[
     ("1/2", "Inbox / Projects"),
+    ("⌘1/⌘2", "Inbox / Projects while editing"),
     ("r", "Refresh"),
     ("Tab/⇧Tab", "Next / previous control"),
     ("↩", "Activate control"),
@@ -186,7 +187,7 @@ pub(super) fn reference(s: &State, compact: bool) -> Vec<(&'static str, Vec<Hint
         sections.push((
             "PROJECT FOLLOW-UPS",
             vec![
-                ("Tasks · i", "Write to the verified project captain"),
+                ("Tasks · i", "Write to the verified Stream"),
                 ("Sessions · i", "Write to the selected session"),
                 ("⌘↩", "Send to the displayed recipient"),
             ],
@@ -198,7 +199,7 @@ pub(super) fn reference(s: &State, compact: bool) -> Vec<(&'static str, Vec<Hint
             vec![
                 (
                     "Tasks · o / ⌘]",
-                    "Open the task’s local claimant or project captain in Sessions",
+                    "Open the task’s local claimant or Stream in Sessions",
                 ),
                 (
                     "Sessions · o / ⌘]",
@@ -397,6 +398,42 @@ fn command_text<'a>(text: &'a str, event: &KeyEvent, tx: &Tx) -> &'a str {
     }
 }
 
+pub(super) fn workspace_chord(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
+    let m = event.mods;
+    if !m.cmd || m.ctrl || m.alt || m.shift {
+        return false;
+    }
+    let Key::Text(input) = &event.key else {
+        return false;
+    };
+    let projects_tab = match input.as_str() {
+        "1" => false,
+        "2" => true,
+        _ => return false,
+    };
+    if s.help
+        || s.close_prompt
+        || s.snooze.is_some()
+        || (s.show_projects && (projects::work::menu_open(s) || projects::creation_open(s)))
+    {
+        return false;
+    }
+    s.leader = false;
+    if s.show_projects != projects_tab {
+        tx.instant();
+        let leaving = tx.focused().map(str::to_owned);
+        let returning = s.workspace_focus.take();
+        let history_return = s.has_session_history_origin();
+        tx.blur();
+        s.switch_workspace(projects_tab, tx);
+        s.workspace_focus = leaving;
+        if let Some(key) = returning.filter(|_| !history_return) {
+            tx.focus_when_shown(key, true);
+        }
+    }
+    true
+}
+
 pub(super) fn send_chord(s: &mut State, event: &KeyEvent, compact: bool) -> bool {
     let m = event.mods;
     let send = event.key == Key::Enter && m.cmd && !m.ctrl && !m.alt && !m.shift;
@@ -441,6 +478,9 @@ pub(crate) fn key(s: &mut State, event: &KeyEvent, tx: &mut Tx, compact: bool) -
     }
     if s.show_projects && projects::creation_open(s) {
         return false;
+    }
+    if workspace_chord(s, event, tx) {
+        return true;
     }
     if tx.focused() == Some("sidebar-divider")
         && matches!(
@@ -492,6 +532,11 @@ pub(crate) fn key(s: &mut State, event: &KeyEvent, tx: &mut Tx, compact: bool) -
             return true;
         }
         return false;
+    }
+    if s.show_projects && !s.leader && event.mods.cmd && event.mods.shift
+        && !event.mods.ctrl && !event.mods.alt && input.eq_ignore_ascii_case("s")
+    {
+        return projects::keyboard(s, "toggle-session-settlement", tx);
     }
     if tx.focused() == Some("reader-scroll") && s.selecting_text {
         if event.key == Key::Escape {

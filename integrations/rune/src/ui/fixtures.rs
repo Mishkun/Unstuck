@@ -10,6 +10,11 @@ pub(super) fn fixture_time() -> DateTime<Local> {
 
 pub(crate) fn begin_fixture(s: &mut State) {
     s.demo = true;
+    // Scripted snapshots have no OS window to deliver focus events.
+    if rune::is_headless() {
+        s.window_visible = true;
+        s.window_focused = true;
+    }
     s.scene_now = Some(fixture_time());
 }
 

@@ -66,6 +66,12 @@ pub(super) fn sessions(detail: &Detail) -> impl Iterator<Item = &Session> {
         )
 }
 
+pub(super) fn ordered_sessions<'a>(s: &State, detail: &'a Detail) -> Vec<&'a Session> {
+    let mut rows: Vec<_> = sessions(detail).collect();
+    rows.sort_by_key(|session| s.session_settled(&session.id));
+    rows
+}
+
 pub(super) fn default_session(detail: &Detail) -> Option<&Session> {
     if detail.local_only
         && let Some(local) = sessions(detail).find(|session| local_session(session))
@@ -133,7 +139,7 @@ fn items(s: &State) -> Vec<String> {
         Tab::Sessions => p
             .detail
             .iter()
-            .flat_map(sessions)
+            .flat_map(|detail| ordered_sessions(s, detail))
             .map(|s| session_key(&s.id))
             .collect(),
     }
@@ -278,9 +284,9 @@ pub(super) fn sidekick_target(s: &State) -> Result<(&Session, &'static str), &st
     let captain =
         session_actions::captain_recipient(p).ok_or_else(|| session_actions::captain_notice(p))?;
     match local_target(captain) {
-        Ok(session) => Ok((session, "Open captain in sidekick")),
-        Err(NOT_ON_THIS_MAC) => Err("The captain session is not on this Mac."),
-        Err(_) => Err("The captain session could not be verified on this Mac."),
+        Ok(session) => Ok((session, "Open Stream in sidekick")),
+        Err(NOT_ON_THIS_MAC) => Err("The Stream session is not on this Mac."),
+        Err(_) => Err("The Stream session could not be verified on this Mac."),
     }
 }
 
@@ -324,6 +330,19 @@ fn current(cursor: Option<&String>, keys: &[String], tx: &Tx) -> Option<String> 
 
 /// Keep catalog selection in sync with focus without entering the reader.
 pub fn keyboard(s: &mut State, input: &str, tx: &mut Tx) -> bool {
+    if input == "toggle-session-settlement" {
+        if !s.projects.reader || s.projects.tab != Tab::Sessions {
+            return false;
+        }
+        let Some(id) = recipient(&s.projects).map(|row| row.id.clone()) else {
+            return false;
+        };
+        if !tx.key_repeat() && s.session_action(&id).is_some() {
+            s.toggle_session_settled(&id);
+            focus(s, session_key(&id), tx);
+        }
+        return true;
+    }
     if matches!(input, "z" | "b" | "d" | "x") {
         if let Some(path) = addressed_project(s, tx) {
             work::shortcut(s, input, path, tx);
@@ -499,7 +518,7 @@ pub(super) fn focus_requested_followup(s: &mut State, tx: &mut Tx) {
         return;
     }
     if session_actions::captain_check_pending(&s.projects) {
-        s.notice = session_actions::captain_notice(&s.projects).into();
+        s.notice = session_actions::stream_notice(&s.projects);
         return;
     }
     s.projects.captain_followup = None;
@@ -513,7 +532,7 @@ pub(super) fn focus_requested_followup(s: &mut State, tx: &mut Tx) {
             s.notice = "Bring back this work before following up.".into();
         }
     } else {
-        s.notice = session_actions::captain_notice(&s.projects).into();
+        s.notice = session_actions::stream_notice(&s.projects);
     }
 }
 
@@ -560,6 +579,9 @@ pub fn key_hints(s: &State) -> Vec<(&'static str, &'static str)> {
         if s.projects.tab == Tab::Sessions {
             if recipient(&s.projects).is_some() {
                 hints.push(("l", "Toggle session history"));
+                if let Some(action) = recipient(&s.projects).and_then(|row| s.session_action(&row.id)) {
+                    hints.push(("⇧⌘S", if action == "Settle" { "Settle session" } else { "Restore session" }));
+                }
             }
             if session_actions::composer_available(s) {
                 hints.extend([("i", "Write to selected session"), ("⌘↩", "Send follow-up")]);
@@ -596,9 +618,9 @@ pub fn key_hints(s: &State) -> Vec<(&'static str, &'static str)> {
         }
     }
     if s.projects.tab == Tab::Tasks && session_actions::composer_available(s) {
-        hints.push(("i", "Follow up to captain"));
+        hints.push(("i", "Follow up to Stream"));
         if s.projects.reader {
-            hints.push(("⌘↩", "Send to captain"));
+            hints.push(("⌘↩", "Send to Stream"));
         }
     }
     if let Some(selected) = s

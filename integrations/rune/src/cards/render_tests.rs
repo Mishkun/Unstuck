@@ -1882,3 +1882,122 @@ fn document_links_activate_from_card_heading_body_and_history_with_their_own_mes
         .try_iter()
         .all(|(_, req)| req["method"] != "file.open"));
 }
+
+fn decision_reader(body: &str, card: Value) -> rune::Runtime<State> {
+    let mut state = State::default();
+    state.selected = Some("decision".into());
+    state.rows = vec![json!({
+        "id":"decision","revision":1,"source":"message","priority":"async","disposition":"open",
+        "body":body,"card":card
+    })];
+    select(&mut state);
+    entry(&mut state, "decision").loaded = true;
+    let mut ui = rune::Runtime::new(state, crate::ui::view, (840., 980.), rune::Env::default());
+    ui.frame(0.);
+    assert!(ui.take_url_requests().is_empty());
+    ui
+}
+
+// Headless Rune records the host open request instead of launching a browser.
+fn click_decision_link(ui: &mut rune::Runtime<State>, href: &str) {
+    let (x, y) = ui.find(href).expect(href);
+    ui.pointer_move(x, y);
+    ui.frame(1. / 60.);
+    ui.pointer_down(x, y);
+    ui.pointer_up(x, y);
+    ui.frame(1. / 60.);
+    assert_eq!(ui.take_url_requests(), [href]);
+}
+
+#[test]
+fn decision_links_hit_the_requested_destination_without_selecting_an_answer() {
+    let mut ui = decision_reader(
+        "Выбери вариант. [Открыть документ](http://localhost:8080)",
+        json!({"kind":"decision","brief":"[Brief](https://example.org/brief)",
+            "recommendation":"Read [details](https://example.org/details)",
+            "choices":[{"label":"See [sample](https://example.org/sample)",
+                        "consequence":"Review [changes](https://example.org/changes)"},
+                       {"label":"Other","consequence":"Later"}]}),
+    );
+    for href in [
+        "http://localhost:8080",
+        "https://example.org/brief",
+        "https://example.org/details",
+        "https://example.org/sample",
+        "https://example.org/changes",
+    ] {
+        click_decision_link(&mut ui, href);
+        assert!(ui.state.cards.entries["decision"].choice.is_none());
+    }
+    let (x, y) = ui.find("choice-1").unwrap();
+    ui.pointer_down(x, y);
+    ui.pointer_up(x, y);
+    ui.frame(1. / 60.);
+    assert_eq!(
+        ui.state.cards.entries["decision"].choice.as_deref(),
+        Some("Other")
+    );
+    assert!(ui.take_url_requests().is_empty());
+}
+
+#[test]
+fn decision_links_in_question_fields_do_not_pick_an_option() {
+    let mut ui = decision_reader(
+        "Choose.",
+        json!({
+            "kind":"decision","brief":"Compare.", "questions":[{
+                "key":"color","title":"See [palette](https://example.org/palette)",
+                "description":"https://example.org/info",
+                "options":[{"value":"blue","label":"[Blue](https://example.org/blue)",
+                            "description":"See [example](https://example.org/example)"},
+                           {"value":"red","label":"Red"}]
+            }]
+        }),
+    );
+    for path in ["palette", "info", "blue", "example"] {
+        click_decision_link(&mut ui, &format!("https://example.org/{path}"));
+        assert!(
+            ui.state.cards.entries["decision"].fields["color"]
+                .picks
+                .is_empty()
+        );
+    }
+}
+
+#[test]
+fn decision_links_survive_headline_splitting() {
+    for body in [
+        "[Открыть документ](http://localhost:8080)",
+        "[Открыть\nдокумент](http://localhost:8080)",
+        "[Открыть документ][review]\n\n[review]: http://localhost:8080",
+    ] {
+        let mut ui = decision_reader(body, json!({"kind":"decision","brief":"Выберите вариант."}));
+        click_decision_link(&mut ui, "http://localhost:8080");
+    }
+}
+
+#[test]
+fn finder_is_bound_to_the_local_attachment_and_revision() {
+    let (backend, requests, _responses) = crate::backend::Backend::test_channels();
+    let mut state = State::default();
+    let id = json!(["local","message","m"]).to_string();
+    state.selected = Some(id.clone());
+    state.rows = vec![json!({"id":id,"revision":3,"source":"message","priority":"async",
+        "disposition":"open","body":"Sheet","card":{"kind":"decision","brief":"View",
+        "evidence":[{"kind":"image","source":"/workspace/sheet.png","caption":"Sheet"}]}})];
+    let mut remote = state.rows[0].clone();
+    remote["id"] = json!(json!(["ssh:home","message","m"]).to_string());
+    assert!(!can_reveal(&remote, &remote["card"]["evidence"][0]));
+    select(&mut state);
+    entry(&mut state, &id).loaded = true;
+    state.test_history_backend(backend);
+    let mut ui = rune::Runtime::new(state, crate::ui::view, (840., 980.), rune::Env::default());
+    ui.frame(0.);
+    let (x,y) = ui.find("card-finder-0").unwrap();
+    ui.pointer_move(x,y);
+    ui.pointer_down(x,y);
+    ui.pointer_up(x,y);
+    ui.frame(0.);
+    let (_,req) = requests.try_iter().find(|(_,r)| r["method"] == "evidence.open").unwrap();
+    assert_eq!(req["params"], json!({"messageID":id,"index":0,"expectedRevision":3,"reveal":true}));
+}

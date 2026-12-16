@@ -1,8 +1,8 @@
 //! Native project queue and reader. Request IDs fence superseded navigation.
-use crate::graphite::{paint, ACCENT, BODY, CARD, LINE, SECONDARY, SEGMENT, SELECTED};
+use crate::graphite::{self as g, paint, ACCENT, BODY, LINE, SECONDARY, SEGMENT, SELECTED};
 use crate::ui::State;
 use chrono::{DateTime, Local};
-use rune::{col, text, El, TextStyle};
+use rune::{col, el, text, Color, El, TextStyle};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -70,6 +70,10 @@ impl Session {
         }
         let host = source.strip_prefix("ssh:").unwrap_or(&source);
         (!host.is_empty()).then(|| host.to_owned())
+    }
+
+    fn display_name(&self) -> String {
+        g::session_title(self.name())
     }
 
     fn name(&self) -> &str {
@@ -212,12 +216,22 @@ pub fn refresh_error(s: &State) -> Option<String> {
     p.list_error
         .as_deref()
         .filter(|_| p.loaded)
-        .map(|error| format!("Showing saved project list. Refresh to retry: {error}"))
+        .map(|error| {
+            format!(
+                "Showing saved project list. Refresh to retry: {}",
+                g::system_copy(error)
+            )
+        })
         .or_else(|| {
             p.detail_error
                 .as_deref()
                 .filter(|_| p.detail.is_some())
-                .map(|error| format!("Showing saved project details. Refresh to retry: {error}"))
+                .map(|error| {
+                    format!(
+                        "Showing saved project details. Refresh to retry: {}",
+                        g::system_copy(error)
+                    )
+                })
         })
 }
 
@@ -448,7 +462,9 @@ pub(crate) fn sidekick_open_hint(s: &State) -> Option<&'static str> {
 }
 
 pub(crate) fn sidekick_open_name(s: &State) -> Option<&str> {
-    keyboard::sidekick_target(s).ok().map(|(session, _)| session.name())
+    keyboard::sidekick_target(s)
+        .ok()
+        .map(|(session, _)| session.name())
 }
 
 pub(crate) fn sidekick_reason(s: &State) -> Option<&str> {
@@ -550,7 +566,7 @@ pub fn received(s: &mut State, id: u64, method: &str, result: Result<Value, Stri
             s.projects.open_request = None;
             s.notice = match result {
                 Ok(_) => String::new(),
-                Err(e) => format!("Could not open session: {e}"),
+                Err(e) => format!("Could not open session: {}", g::system_copy(&e)),
             };
         }
         _ => {}
@@ -628,7 +644,10 @@ pub(crate) fn receive_local_detail(s: &mut State, id: u64, value: Value, tx: &mu
     receive_detail(s, id, decode::<Detail>(value), true);
     if focused_session
         && !s.projects.history.has_target()
-        && s.projects.detail.as_ref().is_some_and(|detail| detail.local_only)
+        && s.projects
+            .detail
+            .as_ref()
+            .is_some_and(|detail| detail.local_only)
     {
         keyboard::focus_reader(s, tx);
     }
@@ -687,7 +706,9 @@ fn receive_detail(s: &mut State, id: u64, result: Result<Detail, String>, partia
         });
         let reading_outline = partial && p.detail.as_ref().is_some_and(|detail| detail.preview);
         let recipient = previous
-            .filter(|id| !reading_outline && detail.sessions.iter().any(|session| session.id == **id))
+            .filter(|id| {
+                !reading_outline && detail.sessions.iter().any(|session| session.id == **id)
+            })
             .or_else(|| {
                 if p.tab != Tab::Sessions {
                     return None;
@@ -743,32 +764,51 @@ fn small(value: impl Into<String>) -> El {
         .color(paint(SECONDARY))
         .wrap_anywhere()
 }
-fn button(key: impl Into<String>, title: impl Into<String>, active: bool) -> El {
+fn button(key: impl Into<String>, title: impl Into<String>, primary: bool) -> El {
     let title = title.into();
-    let face = text(&title)
-        .font(TextStyle::new(12., 550.))
-        .wrap_anywhere()
-        .color(paint(BODY));
-    button_face(key, &title, active, face)
-}
-
-fn button_face(key: impl Into<String>, title: &str, active: bool, face: El) -> El {
-    col()
+    let mut control = col()
         .key(key)
         .self_start()
         .min_w(0.)
+        .min_h(28.)
+        .center()
         .role("button")
-        .label(title)
+        .label(&title)
         .focusable(true)
         .press_on_return()
         .px(10.)
         .py(6.)
-        .radius(6.0)
-        .fill(paint(if active { SEGMENT } else { CARD }))
-        .border(1., paint(LINE))
-        .hover_fill(paint(SELECTED))
-        .focus_ring(2., 2., paint(ACCENT))
-        .child(face)
+        .radius(4.)
+        .frame_motion(rune::Anim::INSTANT)
+        .focus_ring(g::FOCUS_WIDTH, 0., g::paint(g::FOCUS))
+        .child(
+            text(title)
+                .font(TextStyle::new(12.5, 550.).lh(16.))
+                .wrap_anywhere()
+                .color(paint(if primary { g::ON_PRIMARY } else { BODY })),
+        );
+    if primary {
+        let fill = paint(g::PRIMARY);
+        control = control
+            .fill(fill)
+            .hover_fill(fill.mix(Color::BLACK, 0.1))
+            .press_fill(fill.mix(Color::BLACK, 0.18));
+    } else {
+        control = control
+            .fill(paint(g::WELL))
+            .border(1., paint(LINE))
+            .hover_fill(paint(SELECTED))
+            .press_fill(paint(SEGMENT));
+    }
+    control
+}
+
+/// The inset separator is painted without taking a point from the adjacent rows.
+fn seam(left: f32, right: f32, tone: g::Tone) -> El {
+    el().h(1.)
+        .fill(paint(tone))
+        .pin(Some(left), None, Some(right), Some(0.))
+        .a11y_hidden()
 }
 
 fn task_rank(task: &Task) -> u8 {
@@ -1180,7 +1220,7 @@ mod tests {
         rt.frame(0.);
         assert!(rt.elements().iter().any(|e| {
             e.key.as_deref() == Some("project-followup-recipient")
-                && e.text.as_deref() == Some("Captain · Unstuck release")
+                && e.text.as_deref() == Some("Stream · Unstuck release")
         }));
 
         let reason = "The remote captain’s membership in this project could not be verified.";
@@ -1189,12 +1229,11 @@ mod tests {
                 serde_json::from_value(json!({"status":"unavailable","reason":reason})).unwrap();
         });
         rt.frame(0.);
+        let expected = g::system_copy(reason);
         for key in ["project-captain-unavailable", "footer-notice"] {
-            assert!(
-                rt.elements().iter().any(|e| {
-                    e.key.as_deref() == Some(key) && e.text.as_deref() == Some(reason)
-                })
-            );
+            assert!(rt.elements().iter().any(|e| {
+                e.key.as_deref() == Some(key) && e.text.as_deref() == Some(expected.as_str())
+            }));
         }
         assert!(rt.find("project-followup-recipient").is_none());
     }
@@ -1203,34 +1242,40 @@ mod tests {
     fn resolved_remote_captain_is_addressable_in_tasks_but_has_no_local_terminal() {
         let mut s = State::default();
         design_fixture::workplace(&mut s);
-        let id = r#"["ssh:example-host","session","ses_Captain"]"#;
+        let id = r#"["ssh:home","session","ses_Captain"]"#;
         let detail = s.projects.detail.as_mut().unwrap();
-        detail.captain = serde_json::from_value(
-            json!({"status":"resolved","sessionID":id}),
-        ).unwrap();
+        detail.captain =
+            serde_json::from_value(json!({"status":"resolved","sessionID":id})).unwrap();
         detail.sessions.last_mut().unwrap().id = id.into();
 
         let mut rt = rune::Runtime::new(s, crate::ui::view, (1080., 760.), Default::default());
         rt.frame(0.);
         assert!(sidekick_open_hint(&rt.state).is_none());
-        assert_eq!(sidekick_reason(&rt.state), Some("The captain session is not on this Mac."));
+        assert_eq!(
+            sidekick_reason(&rt.state),
+            Some("The Stream session is not on this Mac.")
+        );
         letter(&mut rt, "o");
         assert!(rt.state.projects.tab == Tab::Tasks);
         assert!(rt.find("sidekick-content").is_none());
         assert!(rt.elements().iter().any(|e| {
             e.key.as_deref() == Some("project-followup-recipient")
-                && e.text.as_deref() == Some("Captain · Unstuck release · example-host")
+                && e.text.as_deref() == Some("Stream · Unstuck release")
         }));
         letter(&mut rt, "i");
+        assert!(rt.elements().iter().any(|e| {
+            e.key.as_deref() == Some("project-followup-host") && e.text.as_deref() == Some("Home")
+        }));
         let draft = format!("project-captain-followup-{id}");
         assert_eq!(rt.presented_focus_key(), Some(draft.as_str()));
         press(&mut rt, rune::Key::Escape);
         letter(&mut rt, "m");
         let host = format!("project-session-{id}-host");
         assert!(rt.find(&host).is_some());
-        assert!(rt.elements().iter().any(|e| {
-            e.path.contains(&host) && e.text.as_deref() == Some("example-host")
-        }));
+        assert!(rt
+            .elements()
+            .iter()
+            .any(|e| { e.path.contains(&host) && e.text.as_deref() == Some("Home") }));
         assert!(rt.find("project-followup-recipient").is_none());
     }
 
@@ -1297,23 +1342,21 @@ mod tests {
             rt.frame(0.);
             assert_eq!(at_right(rect(&rt, "projects-switch")), 992.);
             assert_eq!(rect(&rt, "projects-open-session"), [1008., 8., 32., 28.]);
-            assert_eq!(
-                rect(&rt, "project-session-demo:projects-main"),
-                [348., 48., 724., 32.]
-            );
-            assert_eq!(rect(&rt, "project-session-demo:projects-0101")[3], 68.);
-            assert_eq!(
-                at_right(rect(&rt, "project-history-toggle-demo:projects-0101")),
-                1064.
-            );
-            assert_eq!(
-                at_right(rect(&rt, "project-session-demo:projects-0101-state")),
-                1026.
-            );
-            assert_eq!(
-                at_right(rect(&rt, "project-session-demo:projects-0101-goal")),
-                966.
-            );
+            let main = rect(&rt, "project-session-demo:projects-main");
+            assert_eq!([main[0], main[1], main[2]], [348., 48., 724.]);
+            let waiting = rect(&rt, "project-session-demo:projects-0101");
+            assert!(waiting[3] > main[3]);
+            let disclosure = rect(&rt, "project-history-toggle-demo:projects-0101");
+            assert_eq!(at_right(disclosure), 1064.);
+            assert_eq!([disclosure[2], disclosure[3]], [28., 28.]);
+            let state = rect(&rt, "project-session-demo:projects-0101-state");
+            assert!(at_right(state) < disclosure[0]);
+            let goal = rect(&rt, "project-session-demo:projects-0101-goal");
+            assert!(goal[1] >= state[1] + state[3]);
+            assert!(rt
+                .elements()
+                .iter()
+                .any(|el| { el.text.as_deref() == Some("Reader spacing") }));
             assert_eq!(
                 rect(&rt, "project-followup-shell"),
                 [340., 626., 740., 102.]
@@ -1371,10 +1414,12 @@ mod tests {
         assert!(rt.find("project-waiting-projects/bughunt").is_none());
         let age = rt.presented("project-age-projects/inbox-design").unwrap().0;
         assert_eq!(age[0] + age[2], 324.);
-        assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some(row)
-            && e.label
-                .as_deref()
-                .is_some_and(|label| label.ends_with("1 waiting, 4 working"))));
+        assert!(rt.elements().iter().any(|e| {
+            e.key.as_deref() == Some(row)
+                && e.label
+                    .as_deref()
+                    .is_some_and(|label| label.ends_with("1 waiting, 4 working"))
+        }));
         let mut rt = rune::Runtime::new(
             std::mem::take(&mut rt.state),
             crate::ui::view,
@@ -1606,46 +1651,48 @@ mod tests {
 
     #[test]
     fn narrow_reader_has_explicit_return_and_independent_tabs() {
-        let mut s = State::default();
-        design_fixture::tasks(&mut s);
-        let mut rt = rune::Runtime::new(
-            s,
-            crate::ui::view,
-            (560., 760.),
-            rune::Env {
-                system_dark: false,
-                scale: 1.0,
-            },
-        );
-        rt.frame(0.0);
-        assert!(rt.find("projects-back").is_some());
-        assert_eq!(
-            rt.presented("projects-context").unwrap().0,
-            [0., 44., 560., 36.]
-        );
-        let switch = rt.presented("projects-switch").unwrap().0;
-        assert_eq!(switch[0] + switch[2], 544.);
-        let (x, y) = rt.find("projects-sessions-tab").unwrap();
-        rt.pointer_down(x, y);
-        rt.pointer_up(x, y);
-        rt.frame(1.0 / 60.0);
-        assert!(rt.state.projects.tab == Tab::Sessions);
-        assert_eq!(
-            rt.presented("project-session-demo:projects-main")
+        for (width, header_height) in [(560., 36.), (390., 72.)] {
+            let mut s = State::default();
+            design_fixture::tasks(&mut s);
+            let mut rt = rune::Runtime::new(
+                s,
+                crate::ui::view,
+                (width, 760.),
+                rune::Env {
+                    system_dark: false,
+                    scale: 1.0,
+                },
+            );
+            rt.frame(0.);
+            assert!(rt.find("projects-back").is_some());
+            assert_eq!(
+                rt.presented("projects-context").unwrap().0,
+                [0., 44., width, header_height]
+            );
+            let switch = rt.presented("projects-switch").unwrap().0;
+            assert!(switch[0] >= 16.);
+            assert!(switch[0] + switch[2] <= width - 16.);
+            let (x, y) = rt.find("projects-sessions-tab").unwrap();
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(1.0 / 60.0);
+            assert!(rt.state.projects.tab == Tab::Sessions);
+            let [x, y, w, _] = rt
+                .presented("project-session-demo:projects-main")
                 .unwrap()
-                .0,
-            [8., 84., 544., 32.]
-        );
-        assert_eq!(
-            rt.presented("project-followup-shell").unwrap().0,
-            [0., 626., 560., 102.]
-        );
-        let (x, y) = rt.find("projects-back").unwrap();
-        rt.pointer_down(x, y);
-        rt.pointer_up(x, y);
-        rt.frame(1.0 / 60.0);
-        assert!(!rt.state.projects.reader);
-        assert!(rt.find("project-projects/inbox-design").is_some());
+                .0;
+            assert_eq!([x, y, w], [8., 48. + header_height, width - 16.]);
+            assert_eq!(
+                rt.presented("project-followup-shell").unwrap().0,
+                [0., 626., width, 102.]
+            );
+            let (x, y) = rt.find("projects-back").unwrap();
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(1.0 / 60.0);
+            assert!(!rt.state.projects.reader);
+            assert!(rt.find("project-projects/inbox-design").is_some());
+        }
     }
 
     #[test]

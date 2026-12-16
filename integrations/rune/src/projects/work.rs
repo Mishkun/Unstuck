@@ -1,5 +1,5 @@
 use super::*;
-use crate::graphite::{key_label, META, POPOVER_BORDER, SEGMENT, SIGNAL, TITLE};
+use crate::graphite::{DANGER, HAIR, META, PANEL, POPOVER_BORDER, TITLE, WELL};
 use chrono::{Datelike, Days, NaiveDate, TimeZone};
 use rune::{row, text_input, Align, Key, KeyEvent, Side, TextEdit, Tx};
 
@@ -677,25 +677,42 @@ pub(crate) fn menu(s: &State, width: f32, compact: bool) -> Option<El> {
         .anchored_fit(&menu.anchor, Side::Bottom, Align::Start, 6.)
         .padding(8.)
         .gap(4.)
-        .radius(10.)
-        .fill(paint(SELECTED))
+        .radius(5.)
+        .fill(paint(PANEL))
         .border(1., paint(POPOVER_BORDER))
-        .shadow(12., 28., rune::Color::BLACK.alpha(0.25))
+        .shadow(8., 20., Color::BLACK.alpha(0.24))
+        .frame_motion(rune::Anim::INSTANT)
         .modal(true, dismiss)
         .on_escape(close)
         .key_layer(move |s, e, tx| crate::ui::project_work_key(s, e, tx, compact))
         .child(
-            text(title)
-                .font(TextStyle::new(13., 600.))
-                .color(paint(TITLE))
-                .px(6.),
+            row()
+                .px(6.)
+                .h(24.)
+                .gap(8.)
+                .center_y()
+                .child(
+                    text(title)
+                        .font(TextStyle::new(14., 600.).lh(20.))
+                        .color(paint(TITLE))
+                        .truncate(),
+                )
+                .child(el().grow(1.).h(1.).fill(paint(HAIR)).a11y_hidden()),
         );
     if matches!(
         menu.kind,
         MenuKind::Confirm(_) | MenuKind::Park | MenuKind::Date
     ) && let Some(project) = s.projects.list.iter().find(|p| p.path == menu.path)
     {
-        popover = popover.child(small(&project.name).key("project-work-subject").px(6.));
+        popover = popover.child(
+            text(&project.name)
+                .key("project-work-subject")
+                .font(TextStyle::new(15., 560.).lh(20.))
+                .color(paint(TITLE))
+                .px(6.)
+                .max_lines(2)
+                .help_when_truncated(&project.name),
+        );
     }
     if matches!(menu.kind, MenuKind::Date | MenuKind::Custom(_)) {
         let date = matches!(menu.kind, MenuKind::Date);
@@ -711,18 +728,21 @@ pub(crate) fn menu(s: &State, width: f32, compact: bool) -> Option<El> {
                     .w_full()
                     .h(36.)
                     .single_line()
+                    .align_y(Align::Center)
                     .px(8.)
-                    .color(paint(BODY))
-                    .fill(paint(CARD))
-                    .radius(6.)
-                    .focus_ring(2., 0., paint(ACCENT))
+                    .color(paint(TITLE))
+                    .caret_color(paint(ACCENT))
+                    .fill(paint(WELL))
+                    .border(1., paint(LINE))
+                    .radius(4.)
+                    .focus_ring(g::FOCUS_WIDTH, 0., g::paint(g::FOCUS))
                     .on_edit(|s: &mut State| &mut s.projects.work.menu.as_mut().unwrap().edit),
             )
             .child(
                 button(
                     "project-work-save",
                     if date { "Park" } else { "Save" },
-                    false,
+                    true,
                 )
                 .on_press(submit_edit),
             );
@@ -732,11 +752,13 @@ pub(crate) fn menu(s: &State, width: f32, compact: bool) -> Option<El> {
         for (i, (name, source, choice)) in options(s, menu).into_iter().enumerate() {
             if source.is_some() && source != previous_source {
                 rows = rows.child(
-                    small(format!(
-                        "From the {}",
-                        source.as_deref().unwrap_or_default()
-                    ))
-                    .px(6.),
+                    g::caption(
+                        format!("FROM · {}", source.as_deref().unwrap_or_default()),
+                        META,
+                    )
+                    .px(6.)
+                    .pt(4.)
+                    .max_lines(2),
                 );
             }
             previous_source = source;
@@ -761,6 +783,11 @@ pub(crate) fn menu(s: &State, width: f32, compact: bool) -> Option<El> {
             };
             let key = menu.kind.row_key(i);
             let confirm = matches!(choice, Choice::Commit(_));
+            let tone = match &choice {
+                Choice::Commit(Action::Drop) => DANGER,
+                Choice::Commit(_) => ACCENT,
+                _ => TITLE,
+            };
             let mut control = row()
                 .key(&key)
                 .role("button")
@@ -770,11 +797,12 @@ pub(crate) fn menu(s: &State, width: f32, compact: bool) -> Option<El> {
                 .py(6.)
                 .gap(8.)
                 .center_y()
-                .radius(6.)
-                .fill(paint(if menu.index == i { SEGMENT } else { SELECTED }))
-                .hover_fill(paint(SEGMENT))
+                .radius(4.)
+                .fill(paint(if menu.index == i { SEGMENT } else { g::CLEAR }))
+                .hover_fill(paint(SELECTED))
+                .frame_motion(rune::Anim::INSTANT)
                 .focusable(true)
-                .focus_ring(2., 0., paint(ACCENT))
+                .focus_ring(g::FOCUS_WIDTH, 0., g::paint(g::FOCUS))
                 .on_focus_change(move |s: &mut State, focused, _| {
                     if focused && let Some(menu) = &mut s.projects.work.menu {
                         menu.index = i;
@@ -794,28 +822,32 @@ pub(crate) fn menu(s: &State, width: f32, compact: bool) -> Option<El> {
                     }
                 });
             if let Some(selected) = checked {
-                control = control
-                    .role("radio")
-                    .checked(selected)
-                    .child(text(if selected { "●" } else { "○" }).color(paint(ACCENT)));
+                control = control.role("radio").checked(selected).child(
+                    row()
+                        .size(12., 12.)
+                        .center()
+                        .radius(3.)
+                        .border(1., paint(if selected { ACCENT } else { META }))
+                        .child(el().size(6., 6.).radius(1.).fill(paint(if selected {
+                            ACCENT
+                        } else {
+                            g::CLEAR
+                        }))),
+                );
             }
             control = control.child(
                 text(name)
-                    .font(TextStyle::new(13., 500.))
-                    .color(paint(BODY))
+                    .font(TextStyle::new(13., 500.).lh(18.))
+                    .color(paint(tone))
                     .wrap_anywhere()
-                    .grow(1.),
+                    .grow(1.)
+                    .min_w(0.),
             );
             if let Some(binding) = binding {
                 control = control.child(
-                    row()
-                        .px(5.)
-                        .py(2.)
-                        .radius(4.)
-                        .center_y()
-                        .fill(paint(CARD))
-                        .border(1., paint(POPOVER_BORDER))
-                        .child(key_label(binding, TITLE)),
+                    text(binding)
+                        .font(TextStyle::new(13., 500.).lh(18.))
+                        .color(paint(META)),
                 );
             }
             rows = rows.child(control);
@@ -828,7 +860,13 @@ pub(crate) fn menu(s: &State, width: f32, compact: bool) -> Option<El> {
         );
     }
     if let Some(error) = &menu.error {
-        popover = popover.child(small(error).color(paint(SIGNAL)).px(6.));
+        popover = popover.child(
+            small(g::system_copy(error))
+                .color(paint(DANGER))
+                .px(6.)
+                .max_lines(3)
+                .help_when_truncated(error),
+        );
     }
     Some(popover)
 }
@@ -883,7 +921,7 @@ pub(super) fn receive(s: &mut State, id: u64, method: &str, result: Result<Value
         }
     };
     if s.show_projects && s.projects.selected.as_deref() == Some(&pending.path) {
-        s.notice = notice.unwrap_or_default();
+        s.notice = notice.as_deref().map(g::system_copy).unwrap_or_default();
     }
 }
 #[cfg(test)]
@@ -1317,7 +1355,7 @@ mod tests {
         assert_in(
             &rt,
             "project-followup-shell",
-            &["Captain · Capture implementation notes"],
+            &["Stream · Capture implementation notes"],
         );
         letter(&mut rt, "i");
         assert!(rt.state.projects.tab == Tab::Tasks);
@@ -1335,7 +1373,7 @@ mod tests {
         assert_in(
             &rt,
             "project-followup-shell",
-            &["Captain · Capture implementation notes"],
+            &["Stream · Capture implementation notes"],
         );
     }
 
@@ -1343,18 +1381,18 @@ mod tests {
     fn tasks_hides_the_composer_for_unverified_captains() {
         let mut rt = fixture_ui();
         for (captain, pending, error, expected) in [
-            (Captain::None, false, false, "no linked captain"),
+            (Captain::None, false, false, "no linked Stream"),
             (
                 Captain::Ambiguous,
                 false,
                 false,
-                "Multiple eligible captains",
+                "More than one Stream is linked",
             ),
             (
                 Captain::Unavailable { reason: None },
                 false,
                 false,
-                "could not be verified",
+                "Couldn’t verify Stream",
             ),
             (
                 Captain::Resolved {
@@ -1362,7 +1400,7 @@ mod tests {
                 },
                 false,
                 false,
-                "could not be verified",
+                "Couldn’t verify Stream",
             ),
             (
                 Captain::Resolved {
@@ -1370,7 +1408,7 @@ mod tests {
                 },
                 false,
                 true,
-                "could not be verified",
+                "Couldn’t verify Stream",
             ),
             (
                 Captain::Resolved {
@@ -1378,7 +1416,7 @@ mod tests {
                 },
                 true,
                 false,
-                "Checking the project’s captain",
+                "Checking the project’s Stream",
             ),
         ] {
             rt.update(|s, _| {
@@ -1390,7 +1428,7 @@ mod tests {
             assert!(rt.find("project-followup-shell").is_none());
             assert!(!keyboard::key_hints(&rt.state)
                 .iter()
-                .any(|(_, hint)| *hint == "Follow up to captain"));
+                .any(|(_, hint)| *hint == "Follow up to Stream"));
             letter(&mut rt, "i");
             assert!(rt.state.notice.contains(expected), "{}", rt.state.notice);
             assert!(rt.state.projects.tab == Tab::Tasks);
@@ -1425,7 +1463,7 @@ mod tests {
         assert_in(
             &rt,
             "project-followup-shell",
-            &["Captain · Review interaction details"],
+            &["Stream · Review interaction details"],
         );
         assert!(!labels_in(&rt, "project-followup-shell")
             .iter()

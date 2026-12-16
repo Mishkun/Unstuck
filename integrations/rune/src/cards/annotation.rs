@@ -214,6 +214,54 @@ pub(super) fn control(row: &Value, editor: &Editor) -> El {
     }
 }
 
+// Read the current reader snapshot at activation. The editor can still belong to
+// a previous revision, and the queue body alone may be only a short introduction.
+fn document(row: &Value) -> String {
+    let card = &row["card"];
+    let mut sections = Vec::new();
+    let mut add = |text: &str| {
+        if !text.trim().is_empty() && !sections.iter().any(|s: &String| s == text) {
+            sections.push(text.to_owned());
+        }
+    };
+    add(str_at(row, "body"));
+    add(str_at(card, "brief"));
+    add(str_at(card, "recommendation"));
+    for item in card["evidence"].as_array().into_iter().flatten() {
+        add(str_at(item, "caption"));
+    }
+    for choice in card["choices"].as_array().into_iter().flatten() {
+        add(&format!(
+            "- {}: {}",
+            str_at(choice, "label"),
+            str_at(choice, "consequence")
+        ));
+    }
+    for step in card["steps"].as_array().into_iter().flatten() {
+        add(&format!("- {}", str_at(step, "label")));
+    }
+    if card["kind"] == "goal" {
+        let outcome = &card["outcome"];
+        add(str_at(outcome, "headline"));
+        for key in ["criterion", "needed", "from"] {
+            add(str_at(&outcome["blocking"], key));
+        }
+        for (key, title) in [("verified", "Verified"), ("unconfirmed", "Unconfirmed")] {
+            for fact in outcome[key]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+            {
+                add(&format!("- {title}: {fact}"));
+            }
+        }
+        add(str_at(card, "objective"));
+        add(str_at(card, "reason"));
+    }
+    sections.join("\n\n")
+}
+
 pub(super) fn start(s: &mut State, tx: &mut Tx) {
     let Some(row) = s.selected_row() else {
         return;
@@ -231,7 +279,7 @@ pub(super) fn start(s: &mut State, tx: &mut Tx) {
         entry(s, &id).status = "Preview only: annotate in Plannotator.".into();
         return;
     }
-    let review = Review::start(str_at(row, "body"));
+    let review = Review::start(&document(row));
     let e = entry(s, &id);
     match review {
         Ok(review) => {
@@ -382,6 +430,131 @@ mod tests {
         entry(s, id).annotation = Some(review);
         sidekick::show_annotation(s, id, tx);
         target
+    }
+
+    #[test]
+    #[ignore = "requires installed Plannotator; reads its private loopback document without a browser"]
+    fn plannotator_serves_the_selected_message_and_returns_feedback() {
+        fn api(url: &str, feedback: Option<&str>) -> Value {
+            let mut curl = Command::new("/usr/bin/curl");
+            curl.args(["-q", "--noproxy", "*", "--max-time", "3", "-fsS"]);
+            let base = url.trim_end_matches('/');
+            if let Some(text) = feedback {
+                curl.arg(format!("{base}/api/feedback")).arg("--json").arg(json!({
+                    "feedback":text, "annotations":[{"type":"COMMENT","text":text,"originalText":"Привет"}]
+                }).to_string());
+            } else {
+                curl.arg(format!("{base}/api/plan"));
+            }
+            let response = curl.output().unwrap();
+            assert!(response.status.success());
+            serde_json::from_slice(&response.stdout).unwrap()
+        }
+        let mut s = two_cards();
+        let mut tx = Tx::default();
+        let local = r#"["local","message","a"]"#;
+        let mut later = s.rows[1].clone();
+        later["threadID"] = json!("same-thread");
+        later["body"] = json!("Later update");
+        s.rows.push(later);
+        s.rows[0]["threadID"] = json!("same-thread");
+        s.rows[1]["id"] = json!(local);
+        s.rows[1]["sourceID"] = json!("local");
+        s.rows[1]["sessionID"] = json!(r#"["local","session","one-session"]"#);
+        s.rows[1]["body"] = json!("Local");
+        s.rows[1]["card"]["brief"] = json!("Только здесь");
+        s.rows[0]["body"] = json!("Remote");
+        s.rows[0]["card"]["brief"] = json!("Old");
+        s.selected = Some(local.into());
+        select(&mut s);
+        let explicit = browser::target(&s, s.selected_row().unwrap()).unwrap();
+        s.rows[0]["revision"] = json!(2);
+        s.rows[0]["card"]["brief"] = json!("Привет **мир**\n\n```rs\nlet x = 2;\n```\n");
+        let mut urls = Vec::new();
+        for id in [CARD_A, local] {
+            s.selected = Some(id.into());
+            select(&mut s);
+            entry(&mut s, id).text = edit("existing");
+            s.demo = false;
+            start(&mut s, &mut tx);
+            s.demo = true;
+            let review = entry(&mut s, id).annotation.as_mut().unwrap();
+            let url = loop {
+                match review.poll(Instant::now(), false).unwrap() {
+                    Event::Ready(url) => break url,
+                    Event::Waiting => std::thread::sleep(POLL_INTERVAL),
+                    _ => panic!("early exit"),
+                }
+            };
+            urls.push(url);
+        }
+        poll(&mut s, &mut tx, Instant::now());
+        for ((id, expected), url) in [
+            (
+                CARD_A,
+                "Remote\n\nПривет **мир**\n\n```rs\nlet x = 2;\n```\n",
+            ),
+            (local, "Local\n\nТолько здесь"),
+        ]
+        .into_iter()
+        .zip(&urls)
+        {
+            assert_eq!(
+                target(&s, id),
+                Some(browser::annotation_target(id, url.clone()))
+            );
+            let served = api(url, None);
+            eprintln!("{id} /api/plan: {}", served["plan"]);
+            assert_eq!(served["plan"], expected);
+        }
+        assert_eq!(api(&urls[0], Some("комментарий"))["ok"], true);
+        let deadline = Instant::now() + START_TIMEOUT;
+        while entry(&mut s, CARD_A).annotation.is_some() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(POLL_INTERVAL);
+            poll(&mut s, &mut tx, Instant::now());
+        }
+        assert_eq!(entry(&mut s, CARD_A).text.text, "existing\n\nкомментарий");
+        assert_eq!(entry(&mut s, local).text.text, "existing");
+        cancel(&mut s, local, &mut tx);
+        assert_eq!(
+            browser::target(&s, s.selected_row().unwrap()),
+            Some(explicit)
+        );
+    }
+
+    #[test]
+    fn annotation_keeps_markdown_once_and_omits_review_destination() {
+        let body = "\n# Привет\n\n    code\r\n";
+        let mut row = json!({"body":body, "card":{"kind":"review","brief":body,"url":"https://example.test"}});
+        assert_eq!(document(&row), body);
+        row["card"]["brief"] = json!("Подробности");
+        assert_eq!(document(&row), format!("{body}\n\nПодробности"));
+        assert_eq!(
+            document(&json!({"body":"text", "card":{"brief":"    text"}})),
+            "text\n\n    text"
+        );
+        row["card"]["evidence"] = json!([{"caption":"Результат", "source":"private.png"}]);
+        assert_eq!(
+            document(&row),
+            format!("{body}\n\nПодробности\n\nРезультат")
+        );
+        row["card"] = Value::Null;
+        assert_eq!(document(&row), body);
+    }
+
+    #[test]
+    fn annotation_includes_the_request_beyond_the_intro() {
+        let row = json!({"body":"Summary", "card":{"kind":"decision", "brief":"Details",
+            "recommendation":"Choose A", "choices":[{"label":"A","consequence":"Works"}]}});
+        assert_eq!(
+            document(&row),
+            "Summary\n\nDetails\n\nChoose A\n\n- A: Works"
+        );
+        let row = json!({"body":"Steps", "card":{"kind":"checklist","steps":[{"label":"Check"}]}});
+        assert_eq!(document(&row), "Steps\n\n- Check");
+        let row = json!({"body":"Done", "card":{"kind":"goal","objective":"Try","outcome":{"headline":"Done","verified":["Works"]}}});
+        assert_eq!(document(&row), "Done\n\n- Verified: Works\n\nTry");
     }
 
     #[test]

@@ -100,8 +100,11 @@ class PackageRoutes(unittest.TestCase):
             files.mkdir()
             media = checkout / "integrations/menubar"
             media.mkdir()
+            license = checkout / "integrations/rune/assets/OFL.txt"
+            license.parent.mkdir(exist_ok=True)
+            license.write_text("Font license")
             icon = checkout / "integrations/rune/assets/AppIcon.icns"
-            icon.parent.mkdir()
+            icon.parent.mkdir(exist_ok=True)
             icon.write_bytes(b"fixture icon")
             for name in ("inbox-tray.svg", "inbox-tray-waiting.svg"):
                 (media / name).write_text("<svg/>")
@@ -158,6 +161,7 @@ class PackageRoutes(unittest.TestCase):
                     executed.call_args_list[0].args[0][-2:], ["--release", "--locked"]
                 )
             app = stage / package.APP_NAME
+            self.assertEqual((app / "Contents/Resources/Bitcount-Grid-Single-OFL.txt").read_text(), "Font license")
             info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
             self.assertEqual(app.name, "Unstuck.app")
             self.assertEqual(info["CFBundleName"], "Unstuck")

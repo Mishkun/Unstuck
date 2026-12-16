@@ -8,7 +8,7 @@ fn state(status: &str) -> &str {
 }
 
 fn detail(label: &str, value: &str) -> El {
-    col().w_full().gap(4.).child(mono(label, 10.5, META)).child(
+    col().w_full().gap(4.).child(caption(label, META)).child(
         text(value)
             .font(TextStyle::new(12.5, 400.).lh(18.))
             .color(paint(BODY))
@@ -19,7 +19,12 @@ fn detail(label: &str, value: &str) -> El {
 
 fn facts(body: El, title: &str, values: &Value) -> El {
     let values = values.as_array().into_iter().flatten();
-    let mut body = body.child(mono(title, 10.5, META).mt(6.));
+    let mut body = body.child(
+        caption(title, META)
+            .w_full()
+            .pt(6.)
+            .border_sides([1., 0., 0., 0.], paint(HAIR)),
+    );
     for value in values {
         body = body.child(
             text(format!("• {}", value.as_str().unwrap_or("")))
@@ -45,35 +50,31 @@ pub(super) fn view(row_value: &Value, e: &Editor) -> El {
         .w_full()
         .min_w(0.)
         .gap(10.)
-        .child(mono(
-            format!(
-                "NATIVE GOAL  /  {}{}",
-                status.to_uppercase(),
-                if status == "paused" {
-                    "  /  WAITING FOR YOU"
-                } else {
-                    ""
-                }
-            ),
-            10.5,
-            if status == "paused" { ACCENT } else { META },
+        .child(caption(
+            state(status).to_uppercase(),
+            if status == "paused" { g::SIGNAL } else { META },
         ))
         .child(
             text(headline)
-                .font(TextStyle::new(24., 650.).lh(30.))
+                .font(TextStyle::new(24., 600.).lh(30.).tracking(-0.3))
                 .color(paint(TITLE))
                 .selectable(true)
                 .wrap(),
         )
         .child(mono(
-            format!("Source · {}", str_at(row_value, "title")),
+            format!("Source · {}", g::session_title(str_at(row_value, "title"))),
             11.,
             META,
         ));
 
     if outcome["blocking"].is_object() {
         body = body
-            .child(mono("BLOCKING", 10.5, ACCENT).mt(6.))
+            .child(
+                caption("BLOCKING", g::SIGNAL)
+                    .w_full()
+                    .pt(6.)
+                    .border_sides([1., 0., 0., 0.], paint(HAIR)),
+            )
             .child(detail(
                 "Criterion",
                 str_at(&outcome["blocking"], "criterion"),
@@ -109,19 +110,7 @@ pub(super) fn view(row_value: &Value, e: &Editor) -> El {
         .flatten()
         .enumerate()
     {
-        body = body.child(
-            col()
-                .key(format!("evidence-{i}"))
-                .w_full()
-                .gap(6.)
-                .padding(12.)
-                .border(1., line())
-                .radius(6.)
-                .child(heading(str_at(evidence, "caption")))
-                .child(prose(&format!("{} · source", str_at(evidence, "kind"))))
-                .child(prose(str_at(evidence, "source")))
-                .child(open_evidence_button(i, e.busy).key(format!("card-evidence-{i}"))),
-        );
+        body = body.child(evidence_view(row_value, i, evidence, e.busy));
     }
 
     let open = e.goal_details;
@@ -133,10 +122,10 @@ pub(super) fn view(row_value: &Value, e: &Editor) -> El {
             .help("Objective, raw reason and native/source IDs. Disclosure does not send or resume anything.")
             .focusable(true)
             .press_on_return()
-            .focus_ring(2., 2., blue())
+            .focus_ring(g::FOCUS_WIDTH, 2., g::paint(g::FOCUS))
             .gap(8.)
             .mt(6.)
-            .child(mono(if open { "▾ Goal details" } else { "▸ Goal details" }, 11., ACCENT))
+            .child(caption(if open { "▾ Goal details" } else { "▸ Goal details" }, ACCENT))
             .child(mono("objective · raw reason · IDs", 10.5, META))
             .on_press(|s: &mut State| {
                 let Some(id) = s.selected.clone() else { return };
