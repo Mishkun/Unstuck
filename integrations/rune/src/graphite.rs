@@ -71,11 +71,32 @@ pub fn mono(value: impl Into<String>, size: f32, color: Tone) -> El {
         .color(paint(color))
 }
 
-pub fn matrix(size: f32, tracking: f32) -> TextStyle {
-    TextStyle::new(size, 400.)
+const MATRIX_SIZE: f32 = 15.;
+const MATRIX_TRACKING: f32 = 0.5;
+const MATRIX_CELL: f32 = MATRIX_SIZE * 0.6 + MATRIX_TRACKING;
+
+fn matrix() -> TextStyle {
+    TextStyle::new(MATRIX_SIZE, 400.)
         .family(rune::Family::Named("Bitcount Grid Single"))
-        .tracking(tracking)
+        .tracking(MATRIX_TRACKING)
         .lh(24.)
+}
+
+// In Bitcount Grid Single (400), a round dot spans 100 of 1000 em units.
+// Its pitch is also 100. Lay out whole dots after the text and controls fit.
+fn matrix_rule(width: f32, color: Color) -> rune::Shape {
+    const STEP: f32 = MATRIX_SIZE / 10.;
+    const R: f32 = STEP / 2.;
+    // Baseline 15.5 minus half the 9 pt cap height = 11 pt.
+    const Y: f32 = 11.;
+    let count = (width / STEP).floor() as usize;
+    let start = (width - count as f32 * STEP) / 2.;
+    let mut rule = rune::Shape::new();
+    for i in 0..count {
+        let x = start + i as f32 * STEP;
+        rule = rule.rounded_rect([x, Y - R, STEP, STEP], R, color);
+    }
+    rule
 }
 
 /// Fixed English group names only. User text stays in the system face.
@@ -83,52 +104,44 @@ pub fn section(
     title: &str,
     count: usize,
     tone: Tone,
-    available: Option<f32>,
+    unclaimed: usize,
     count_key: Option<String>,
 ) -> El {
-    // At 20 pt the fixed 600/1000 advance plus tracking is 13 pt.
-    // Reserve room for three digits so 99 → 100 never changes the label.
     let digits = format!("{count:02}");
-    let cells = (title.len() + digits.len().max(3)) as f32;
-    let compact = available.is_some_and(|width| width < cells * 13. + 20.);
-    let (size, spacing, gap) = if compact {
-        (15., 0.5, 4.)
-    } else {
-        (20., 1., 8.)
-    };
-    let mut heading = rune::row()
-        .center_y()
-        .gap(gap)
-        .instant_changes()
-        .child(
-            text(title.to_ascii_uppercase())
-                .font(matrix(size, spacing))
-                .color(paint(tone))
-                .transition(rune::Transition::none()),
-        )
-        .child(
-            rune::el()
-                .grow(1.)
-                .h(1.)
-                .fill(paint(LINE))
-                .a11y_hidden()
-                .transition(rune::Transition::none()),
+    let mut heading = rune::row().center_y().gap(4.).instant_changes().child(
+        text(title.to_ascii_uppercase())
+            .font(matrix())
+            .color(paint(tone))
+            .transition(rune::Transition::none()),
+    );
+    if unclaimed > 0 {
+        heading = heading.child(
+            text(format!("{unclaimed} UNCLAIMED"))
+                .font(matrix())
+                .color(paint(META)),
         );
+    }
+    let line = paint(LINE);
+    heading = heading.child(
+        rune::el()
+            .grow(1.)
+            .min_w(0.)
+            .h(24.)
+            .pixel_snap(false)
+            .shape_with(move |[width, _], _| matrix_rule(width, line))
+            .a11y_hidden()
+            .transition(rune::Transition::none()),
+    );
     if count > 0 {
         // Keep the visual padding out of the accessible name.
         let mut number = rune::row()
             .role("img")
             .label(count.to_string())
-            .w((size * 0.6 + spacing) * digits.len() as f32)
+            .w(MATRIX_CELL * digits.len() as f32)
             .h(24.)
             .center()
             .instant_changes()
-            .child(
-                text(digits)
-                    .font(matrix(size, spacing))
-                    .color(paint(tone))
-                    .a11y_hidden(),
-            );
+            .child(text(digits).font(matrix()).color(paint(tone)).a11y_hidden());
         if let Some(key) = count_key {
             number = number.key(key);
         }
@@ -288,4 +301,36 @@ pub fn glow(control: El, animate: bool) -> El {
     } else {
         control
     }
+}
+
+#[test]
+fn bitcount_sections_draw_only_whole_dots() {
+    fn scene(_: &(), _: &mut rune::Cx<()>) -> El {
+        let mut row = rune::row();
+        for (i, width) in [1.4, 1.5, 2.9, 3.].into_iter().enumerate() {
+            row = row.child(
+                rune::el()
+                    .key(format!("rule-{i}"))
+                    .size(6., 24.)
+                    .shape(matrix_rule(width, Color::WHITE)),
+            );
+        }
+        row
+    }
+    let mut ui = rune::Runtime::new((), scene, (100., 50.), rune::Env::new(false, 2.));
+    ui.frame(0.);
+    let ink = [0, 1, 2, 3].map(|i| {
+        let pixels = ui.capture_subtree_pixels(&format!("rule-{i}")).unwrap();
+        pixels
+            .to_rgba()
+            .unwrap()
+            .2
+            .chunks_exact(4)
+            .map(|p| p[3] as i32)
+            .sum::<i32>()
+    });
+    assert_eq!(ink[0], 0);
+    assert!(ink[1] > 0);
+    assert!((ink[2] - ink[1]).abs() < ink[1] / 8);
+    assert!((ink[3] - 2 * ink[1]).abs() < ink[1] / 8);
 }

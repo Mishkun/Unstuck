@@ -518,13 +518,14 @@ fn catalog(s: &State, width: f32) -> El {
             work::Group::Active => ACCENT,
             _ => META,
         };
-        let available = width - CONTENT_INSET * 2. - if create.is_some() { 40. } else { 0. };
-        let mut heading = g::section(group.title(), rows.len(), tone, Some(available), None)
+        let mut heading = g::section(group.title(), rows.len(), tone, 0, None)
             .key(format!("projects-group-{}", group.title()))
             .h(30.)
             .px(FRAME_INSET);
         if let Some(button) = create.take() {
             heading = heading.child(button);
+        } else {
+            heading = heading.child(el().w(32.).a11y_hidden());
         }
         entries = entries.child(heading);
         for project in rows {
@@ -753,19 +754,11 @@ fn task_row(p: &Projects, task: &Task, detail: &Detail) -> El {
 }
 
 fn group_heading(title: &str, count: usize, unclaimed: usize, tone: Tone) -> El {
-    let mut header = g::section(title, count, tone, None, None)
+    g::section(title, count, tone, unclaimed, None)
         .h(36.)
         .pt(7.)
         .pb(5.)
-        .px(FRAME_INSET);
-    if unclaimed > 0 {
-        header = header.child(
-            text(format!("{unclaimed} UNCLAIMED"))
-                .font(g::matrix(15., 0.5))
-                .color(paint(META)),
-        );
-    }
-    header
+        .px(FRAME_INSET)
 }
 
 fn tasks(p: &Projects, detail: &Detail) -> El {
@@ -812,7 +805,7 @@ fn tasks(p: &Projects, detail: &Detail) -> El {
                                 20.,
                             ))
                             .child(
-                                g::section(title, tasks.len(), SECONDARY, None, None).grow(1.),
+                                g::section(title, tasks.len(), SECONDARY, 0, None).grow(1.),
                             ),
                     ),
             );

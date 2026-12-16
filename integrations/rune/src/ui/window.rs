@@ -635,7 +635,7 @@ fn is_waiting(s: &State, row: &Value) -> bool {
         && (field(row, "source") == "native" || field(row, "disposition") == "open")
         && s.hidden_state(row).is_none()
 }
-fn sidebar(s: &State, compact: bool, rail: bool, width: f32) -> El {
+fn sidebar(s: &State, compact: bool, rail: bool) -> El {
     let rows = s.queue();
     let hidden = s.hidden;
     let mut contents = col()
@@ -684,7 +684,7 @@ fn sidebar(s: &State, compact: bool, rail: bool, width: f32) -> El {
                 title,
                 count,
                 tone,
-                Some(width - SIDEBAR_CONTENT_INSET * 2.),
+                0,
                 Some(format!("section-count-{rank}")),
             )
             .key(format!("queue-urgency-{rank}"))
@@ -1543,7 +1543,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         if s.compact_reader && s.selected.is_some() {
             reader(s, cx, true)
         } else {
-            sidebar(s, true, false, width).w_full()
+            sidebar(s, true, false).w_full()
         }
     } else {
         // Divider controls overlay the panes so opening the sidekick does not
@@ -1558,7 +1558,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .map_or_else(|| sidebar_width(s, width), |layout| layout.queue);
             panes = panes
                 .child(
-                    sidebar(s, false, queue == sidekick::RAIL_WIDTH, queue)
+                    sidebar(s, false, queue == sidekick::RAIL_WIDTH)
                         .key("sidekick-queue")
                         .w(queue)
                         .min_w(queue),

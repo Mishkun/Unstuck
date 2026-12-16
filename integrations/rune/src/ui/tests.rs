@@ -2387,3 +2387,90 @@ fn keyboard_light_follows_the_control_without_moving_rows() {
     assert!(ui.presented_pose("row-release").unwrap().shadows().is_empty());
     assert!(ui.presented_pose("refresh").unwrap().shadows().iter().any(|shadow| shadow.inset));
 }
+
+#[test]
+fn bitcount_sections_keep_one_size_and_trailing_edge_without_waiting() {
+    for width in [220., 267., 420.] {
+        for scale in [1., 2.] {
+            let mut ui = Runtime::new(
+                width,
+                |&width, _| {
+                    rune::col()
+                        .w(width)
+                        .px(16.)
+                        .child(crate::graphite::section(
+                            "Requests",
+                            1,
+                            crate::graphite::META,
+                            0,
+                            None,
+                        ))
+                        .child(crate::graphite::section(
+                            "Updates",
+                            123,
+                            crate::graphite::META,
+                            0,
+                            None,
+                        ))
+                        .child(crate::graphite::section(
+                            "Settled",
+                            3,
+                            crate::graphite::META,
+                            0,
+                            None,
+                        ))
+                },
+                (width, 160.),
+                Env::new(false, scale),
+            );
+            ui.add_font(&include_bytes!("../../assets/BitcountGridSingle.ttf")[..]);
+            ui.frame(0.);
+            let elements = ui.elements();
+            for label in ["REQUESTS", "01", "UPDATES", "123", "SETTLED", "03"] {
+                let item = elements
+                    .iter()
+                    .find(|e| e.text.as_deref() == Some(label))
+                    .unwrap();
+                let style = item.text_style.as_ref().unwrap();
+                assert_eq!(
+                    (style.size, style.tracking, style.line_height),
+                    (15., 0.5, 24.),
+                    "{label} at {width}"
+                );
+                assert!(!item.text_cut);
+                if label.starts_with(|c: char| c.is_ascii_digit()) {
+                    assert_eq!(item.rect[0] + item.rect[2], width - 16.);
+                }
+            }
+        }
+    }
+}
+#[test]
+fn bitcount_sections_fit_three_digits_and_keep_the_create_slot() {
+    fn scene(_: &(), _: &mut rune::Cx<()>) -> rune::El {
+        use crate::graphite::{META, section};
+        rune::col()
+            .w(220.)
+            .px(16.)
+            .child(section("Waiting for you", 123, META, 0, None))
+            .child(section("Forgotten", 123, META, 0, None).child(rune::el().w(32.).key("plus")))
+            .child(section("Needs you", 1, META, 0, None))
+    }
+    let mut ui = Runtime::new((), scene, (220., 180.), Env::new(true, 2.));
+    ui.add_font(&include_bytes!("../../assets/BitcountGridSingle.ttf")[..]);
+    ui.frame(0.);
+    let elements = ui.elements();
+    let counts: Vec<_> = elements
+        .iter()
+        .filter(|e| e.text.as_deref() == Some("123"))
+        .collect();
+    assert_eq!(counts.len(), 2);
+    assert_eq!(counts[0].rect[0] + counts[0].rect[2], 204.);
+    let plus = ui.presented("plus").unwrap().0;
+    assert_eq!(plus[0] + plus[2], 204.);
+    assert_eq!(counts[1].rect[0] + counts[1].rect[2], plus[0] - 4.);
+    for item in elements.iter().filter(|e| e.text.is_some()) {
+        assert!(!item.text_cut);
+        assert_eq!(item.text_style.as_ref().unwrap().size, 15.);
+    }
+}

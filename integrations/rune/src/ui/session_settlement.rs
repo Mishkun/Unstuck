@@ -219,6 +219,32 @@ mod tests {
     }
 
     #[test]
+    fn bitcount_sections_align_settled_sessions_with_the_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = start(&dir);
+        crate::projects::fixture_sidekick_sessions(&mut s, LOCAL);
+        s.apply_live(snapshot(), false);
+        s.toggle_session_settled(LOCAL);
+        s.sidebar_width = Some(267.);
+        let mut rt = rune::Runtime::new(s, crate::ui::view, (1080., 860.), Default::default());
+        rt.add_font(&include_bytes!("../../assets/BitcountGridSingle.ttf")[..]);
+        rt.frame(0.);
+        let elements = rt.elements();
+        let label = elements
+            .iter()
+            .find(|e| e.text.as_deref() == Some("SETTLED"))
+            .unwrap();
+        let count = elements
+            .iter()
+            .find(|e| e.text.as_deref() == Some("01") && e.rect[1] == label.rect[1])
+            .unwrap();
+        assert_eq!(count.rect[0] + count.rect[2], 1080. - 16.);
+        for item in [label, count] {
+            assert_eq!(item.text_style.as_ref().unwrap().size, 15.);
+        }
+    }
+
+    #[test]
     fn session_settlement_chord_preserves_recipient_and_reverses() {
         let dir = tempfile::tempdir().unwrap();
         let mut s = start(&dir);
