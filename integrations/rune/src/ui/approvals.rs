@@ -258,7 +258,7 @@ fn reset_mode(s: &mut State) {
 }
 
 pub(super) fn preview_key(s: &mut State, event: &KeyEvent, tx: &mut Tx, compact: bool) -> bool {
-    if s.show_projects
+    if s.show_projects || s.show_sessions
         || s.hidden
         || s.help
         || s.close_prompt

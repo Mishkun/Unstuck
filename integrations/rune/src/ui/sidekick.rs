@@ -209,6 +209,7 @@ impl Sidekick {
 }
 
 pub(super) fn visible(s: &State) -> bool {
+    if s.show_sessions { return false; }
     if s.show_projects {
         s.sidekick.project_open && projects::reader_open(s)
     } else {
@@ -434,6 +435,7 @@ pub(super) fn active(s: &State) -> Option<Stop> {
 }
 
 fn desired_mount(s: &State) -> Option<Mount> {
+    if s.show_sessions { return None; }
     let stop = active(s)?;
     let browser_target = if stop == Stop::Browser {
         target(s)

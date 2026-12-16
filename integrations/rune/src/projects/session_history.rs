@@ -1,8 +1,8 @@
 use super::*;
-use rune::{row, Tx};
+use rune::{Tx, row};
 
 #[derive(Default)]
-pub(super) struct History {
+pub(crate) struct History {
     opened: Option<Opened>,
     target: Option<(String, String)>,
 }
@@ -38,6 +38,22 @@ struct Page {
 }
 
 impl History {
+    pub(crate) fn awaiting_first(&self, rpc: u64) -> bool {
+        self.opened
+            .as_ref()
+            .is_some_and(|o| o.request == Some(rpc) && o.items.is_empty())
+    }
+
+    pub(crate) fn preview(&mut self, id: &str, items: Value) {
+        self.opened = Some(Opened {
+            session_id: id.into(),
+            items: serde_json::from_value(items).unwrap(),
+            cursor: None,
+            request: None,
+            error: None,
+        });
+    }
+
     pub(super) fn clear(&mut self) {
         *self = Self::default();
     }
@@ -69,7 +85,7 @@ impl History {
         }
     }
 
-    pub(super) fn expanded(&self, id: &str) -> bool {
+    pub(crate) fn expanded(&self, id: &str) -> bool {
         self.opened
             .as_ref()
             .is_some_and(|open| open.session_id == id)
@@ -101,23 +117,35 @@ pub(super) fn toggle(s: &mut State, id: &str) {
 }
 
 fn expand(s: &mut State, id: &str) {
-    if s.projects.history.expanded(id) {
+    open_history(s, id, false, false);
+}
+
+pub(crate) fn open_history(s: &mut State, id: &str, standalone: bool, reload: bool) {
+    let history = if standalone {
+        &mut s.sessions.history
+    } else {
+        &mut s.projects.history
+    };
+    if history.expanded(id) && !reload {
         return;
     }
-    s.projects.history.opened = Some(Opened {
+    history.opened = Some(Opened {
         session_id: id.to_owned(),
         items: Vec::new(),
         cursor: None,
         request: None,
         error: None,
     });
-    request(s, id);
+    request(s, id, standalone);
 }
 
-fn request(s: &mut State, id: &str) {
-    let Some(open) = s
-        .projects
-        .history
+fn request(s: &mut State, id: &str, standalone: bool) {
+    let history = if standalone {
+        &s.sessions.history
+    } else {
+        &s.projects.history
+    };
+    let Some(open) = history
         .opened
         .as_ref()
         .filter(|open| open.session_id == id && open.request.is_none())
@@ -129,7 +157,12 @@ fn request(s: &mut State, id: &str) {
         None => json!({"sessionID": id}),
     };
     let request = s.request_quiet("session.history", params);
-    let open = s.projects.history.opened.as_mut().unwrap();
+    let history = if standalone {
+        &mut s.sessions.history
+    } else {
+        &mut s.projects.history
+    };
+    let open = history.opened.as_mut().unwrap();
     open.request = request;
     open.error = request
         .is_none()
@@ -141,8 +174,9 @@ pub(super) fn receive(s: &mut State, id: u64, result: Result<Value, String>) {
         .projects
         .history
         .opened
-        .as_mut()
-        .filter(|open| open.request == Some(id))
+        .iter_mut()
+        .chain(s.sessions.history.opened.iter_mut())
+        .find(|open| open.request == Some(id))
     else {
         return;
     };
@@ -229,8 +263,11 @@ pub(super) fn resolve_target(s: &mut State, tx: &mut Tx) {
 }
 
 pub(super) fn view(p: &Projects, id: &str) -> Option<El> {
-    let open = p
-        .history
+    panel(&p.history, id, false)
+}
+
+pub(crate) fn panel(history: &History, id: &str, standalone: bool) -> Option<El> {
+    let open = history
         .opened
         .as_ref()
         .filter(|open| open.session_id == id)?;
@@ -240,8 +277,8 @@ pub(super) fn view(p: &Projects, id: &str) -> Option<El> {
         .gap(8.)
         .px(12.)
         .py(8.)
-        .ml(36.)
-        .mr(8.)
+        .ml(if standalone { 0. } else { 36. })
+        .mr(if standalone { 0. } else { 8. })
         .mb(4.)
         .radius(4.)
         .fill(paint(g::BASE))
@@ -265,7 +302,7 @@ pub(super) fn view(p: &Projects, id: &str) -> Option<El> {
                 },
                 false,
             )
-            .on_press(move |s: &mut State| request(s, &session_id)),
+            .on_press(move |s: &mut State| request(s, &session_id, standalone)),
         );
     } else if loading {
         panel = panel.child(small("Loading history…"));
@@ -299,6 +336,7 @@ pub(super) fn view(p: &Projects, id: &str) -> Option<El> {
                     text(&item.text)
                         .font(TextStyle::new(13., 400.).lh(20.))
                         .color(paint(BODY))
+                        .selectable(true)
                         .wrap_anywhere(),
                 ),
         );
@@ -480,17 +518,18 @@ mod tests {
         );
         super::super::tests::press(&mut rt, Key::Enter);
         assert!(rt.state.notice.is_empty());
-        assert!(rt
-            .state
-            .projects
-            .history
-            .opened
-            .as_ref()
-            .unwrap()
-            .error
-            .as_deref()
-            .unwrap()
-            .contains("Offline"));
+        assert!(
+            rt.state
+                .projects
+                .history
+                .opened
+                .as_ref()
+                .unwrap()
+                .error
+                .as_deref()
+                .unwrap()
+                .contains("Offline")
+        );
         assert!(rt.find(&format!("project-history-more-{LOCAL}")).is_some());
         rt.update(|s, tx| keyboard::focus(s, keyboard::session_key(LOCAL), tx));
         rt.frame(0.);

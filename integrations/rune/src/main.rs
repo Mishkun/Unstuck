@@ -317,6 +317,7 @@ fn main() {
             ("fixture-offline", ui::fixture_offline),
             ("fixture-hidden", ui::fixture_hidden),
             ("fixture-sessions", ui::fixture_sessions),
+            ("fixture-all-sessions", ui::fixture_all_sessions),
             ("fixture-goal-pause", ui::fixture_goal_pause),
             ("fixture-goal-complete", ui::fixture_goal_complete),
             ("fixture-goal-legacy", ui::fixture_goal_legacy),

@@ -2243,7 +2243,7 @@ fn rendered_keyboard_help_shows_command_enter_for_send() {
         .iter()
         .any(|e| e.text.as_deref() == Some("Send if ready")));
     assert!(elements.iter().any(|e| e.text.as_deref() == Some("⌘↩")));
-    assert!(elements.iter().any(|e| e.text.as_deref() == Some("⌘1/⌘2")));
+    assert!(elements.iter().any(|e| e.text.as_deref() == Some("⌘1/⌘2/⌘3")));
     assert!(!elements.iter().any(|e| e.text.as_deref() == Some("s")));
     assert!(!elements.iter().any(|e| {
         e.text

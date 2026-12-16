@@ -17,7 +17,7 @@ pub(crate) use layout::{header, open_control, view};
 mod session_actions;
 pub use session_actions::{followup_unsaved, pane_paste, receive_followup, receive_images};
 mod session_creation;
-mod session_history;
+pub(crate) mod session_history;
 pub use session_creation::receive_session_create;
 mod new_project;
 pub use new_project::{creation_dialog, creation_open, creation_unsaved, receive_create};
@@ -354,10 +354,6 @@ fn missing_project(s: &mut State, path: &str) {
 
 pub(crate) fn open_session_history(s: &mut State, path: &str, id: &str, tx: &mut rune::Tx) {
     session_history::open_at(s, path, id, tx);
-}
-
-pub(crate) fn clear_session_history(s: &mut State) {
-    s.projects.history.clear();
 }
 
 pub(crate) fn resolve_session_history(s: &mut State, tx: &mut rune::Tx) {
@@ -765,7 +761,7 @@ fn small(value: impl Into<String>) -> El {
         .color(paint(SECONDARY))
         .wrap_anywhere()
 }
-fn button(key: impl Into<String>, title: impl Into<String>, primary: bool) -> El {
+pub(crate) fn button(key: impl Into<String>, title: impl Into<String>, primary: bool) -> El {
     let title = title.into();
     let mut control = col()
         .key(key)

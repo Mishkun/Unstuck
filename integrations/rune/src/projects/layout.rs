@@ -544,6 +544,7 @@ fn catalog(s: &State, width: f32) -> El {
     queue = queue.child(
         col()
             .key("projects-queue-scroll")
+            .on_scroll_offset(s.track_scroll("projects-queue-scroll"))
             .grow(1.)
             .min_h(0.)
             .scroll(ScrollSpec::default())
@@ -1298,6 +1299,7 @@ fn reader(s: &State, compact: bool, cx: &Cx<State>) -> El {
     };
     let mut scroll = col()
         .key(format!("project-reader-{}-{tab}", project.path))
+            .on_scroll_offset(s.track_scroll(format!("project-reader-{}-{tab}", project.path)))
         .grow(1.)
         .min_h(0.)
         .scroll(ScrollSpec::default())

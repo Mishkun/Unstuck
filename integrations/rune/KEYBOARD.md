@@ -2,7 +2,7 @@
 
 | Screen or state | What you can do |
 |---|---|
-| Titlebar and bottom legend | Switch Inbox/Projects, refresh the active source, use **? keys** in the bottom legend, close the resident window, quit the app. |
+| Titlebar and bottom legend | Switch between Inbox, Projects and Sessions, refresh the active source, use **? keys** in the bottom legend, close the resident window, quit the app. |
 | Inbox queue | Browse waiting items, requests and updates; open a thread; include/exclude settled messages; archive a message or snooze the listed posts in a thread; visit the hidden list. |
 | Compact queue and reader | Enter the selected reader; return to the queue. In the reader, archive/snooze just the message rather than the whole thread. |
 | Thread reader and history | Read and scroll the brief and earlier replies; open the source session or its linked project; follow a Markdown link; select and copy text. |
@@ -16,6 +16,7 @@
 | Projects work list | Browse Forgotten, Active and Parked work; open the footer for Done and Dropped. Click the project status chip for work actions. **+ New** creates a project with its first linked session. |
 | Project tasks and dependencies | Browse tasks, read status and dependencies, visit an owner session, or write directly to the verified captain. If there are no tasks, use **Create session** to start a conversation in this project. |
 | Project sessions | Browse linked sessions. The verified captain is marked **Captain** and appears first; **Main** marks the main session separately. Write to the selected session or open its terminal. |
+| Sessions | Browse recent top-level sessions across hosts, including sessions outside projects. Select a session to read its history or continue the conversation. Use Active / Settled and `⌘⇧S` to settle or restore locally. A new request on the same host brings it back. |
 | Shortcut help, snooze or unsaved-edits dialog | Navigate only within the active dialog; dismiss or explicitly confirm. Closing hides the window and retains edits. Quitting with unsaved edits requires confirmation. |
 | macOS status item | Open the native Inbox, refresh counts, or quit. System menu navigation is available. |
 
@@ -29,11 +30,11 @@ From a sidebar row, `→`, `l`, or `Enter` focuses **thread content**. `↓`/`�
 
 Use one letter for a frequent action in normal mode. `i` edits; `d` means **done**; `u` means unable; `-` reopens a step; `w` writes its progress. `x` archives, `b` brings back an archived/snoozed item, `z` snoozes. `o` opens the selected card’s sidekick: its last tab, or Browser if the card has a link and Terminal otherwise. `p` visits a linked project. `a` annotates, `c` cancels annotation, `=` adopts the displayed revision. `Ctrl-C` discards the current eligible reply draft, including while its editor is focused; `⌘C` still copies.
 
-`Ctrl-X` is the OpenCode-style leader. Its bottom legend shows the available destinations and commands. `⌘1` opens Inbox and `⌘2` opens Projects even while typing. Switch back with the same shortcuts to resume your draft. Outside editors, `1`/`2` also switch Inbox/Projects; `t` shows project Tasks and `m` shows project Sessions. `r` refreshes; recovery commands are named separately. `?` shows the full keyboard reference. `⌘↩` (Cmd+Enter with no other modifiers) sends or acknowledges when ready. Ordinary letters, digits and spaces type normally in editors.
+`Ctrl-X` is the OpenCode-style leader. Its bottom legend shows the available destinations and commands. `⌘1` opens Inbox (tray), `⌘2` opens Projects (folder) and `⌘3` opens Sessions (conversation bubbles), even while typing. Switch back with the same shortcuts to resume your draft. Outside editors, `1`/`2`/`3` switch to the same views; `t` shows project Tasks and `m` shows project Sessions. `r` refreshes; recovery commands are named separately. `?` shows the full keyboard reference. `⌘↩` (Cmd+Enter with no other modifiers) sends or acknowledges when ready. Ordinary letters, digits and spaces type normally in editors.
 
 | Where | Keys to try |
 |---|---|
-| Sidebar width (Inbox and Projects) | Drag the divider to resize; double-click to reset. `Tab` and `Shift-Tab` skip the divider. The app remembers your width. |
+| Sidebar width (Inbox, Projects and Sessions) | Drag the divider to resize; double-click to reset. `Tab` and `Shift-Tab` skip the divider. The app remembers your width. |
 | Decision | `l` enters choices → `j/k` moves → `Enter` chooses → `⌘↩` sends when ready. |
 | Checklist | `l` enters steps → `j/k` picks one → `d` done, `u` unable, `-` reopen → `i` edits its note. `⌘↩` sends progress while a step is open, or sends the final result and closes the checklist once every step is marked. |
 | Native question | `l` enters its options; `Enter` selects/toggles. `i` edits a custom answer where supported. `Tab` moves between controls; `⌘↩` submits when ready. |

@@ -1,3 +1,4 @@
+import { sessionSource, sessionSendInput, SessionTargetError } from "./sessions"
 import { createInterface } from "node:readline"
 import { execFile, spawn } from "node:child_process"
 import { constants } from "node:fs"
@@ -86,6 +87,8 @@ const schemas = {
   "projects.work.change": workChangeInput,
   "projects.context.change": contextChangeInput,
   "projects.images.import": z.strictObject({paths:z.array(text).min(1).max(4),images:imagesSchema.optional()}),
+  "sessions.list": z.strictObject({}),
+  "sessions.send": sessionSendInput,
   "session.open": z.strictObject({ sessionID: text }),
   "session.status": z.strictObject({ sessionID: text }),
   "session.history": sessionHistoryInput,
@@ -114,7 +117,7 @@ export interface Dependencies {
   openURL?: (url: string) => Promise<unknown>
   annotate?: (row: Row, signal: AbortSignal, opened: () => void) => Promise<string | undefined>
 }
-const reads = new Set<Method>(["snapshot", "snapshot.progressive", "history", "session.status", "session.history", "draft.get", "checklist.get", "questions.get", "form.get", "projects.list", "projects.preview", "projects.detail", "annotate.status"])
+const reads = new Set<Method>(["snapshot", "snapshot.progressive", "history", "sessions.list", "session.status", "session.history", "draft.get", "checklist.get", "questions.get", "form.get", "projects.list", "projects.preview", "projects.detail", "annotate.status"])
 const failure = (id: string | null, code: string, message: string, outcome: "not_started" | "unknown"): Response =>
   ({ id, ok: false, error: { code, message, outcome, retryable: false } })
 class InputError extends Error {}
@@ -367,6 +370,7 @@ function qualifyPark(scope:ParkedWork) {
 export function createBridge(deps: Dependencies) {
   const { inbox } = deps
   const api = inbox.api
+  const sessions = sessionSource(inbox)
   const sessionHistory = new SessionHistoryReader()
   const seen = new Set<string>()
   let progressiveEnabled = false
@@ -515,6 +519,8 @@ export function createBridge(deps: Dependencies) {
     switch (method) {
       case "snapshot": return snapshot()
       case "history": return api.history(p.threadID)
+      case "sessions.list": return sessions.list()
+      case "sessions.send": return sessions.send(target(p.sessionID, "session"), p.text, p.requestID)
       case "session.status": return {status: await api.senderStatus(p.sessionID)}
       case "session.history": {
         const {host, id} = target(p.sessionID, "session")
@@ -777,7 +783,7 @@ export function createBridge(deps: Dependencies) {
         if (error instanceof SessionHistoryTooLarge)
           return failure(id, "history_too_large", error.message, "not_started")
         if (error instanceof ProjectSessionUnconfirmed) return failure(id, "session_unconfirmed", error.message, "unknown")
-        if (error instanceof InputError || error instanceof FileLinkError || error instanceof ImageRepliesUnavailable || error instanceof ProjectInputError) return failure(id, "unavailable_target", error.message, "not_started")
+        if (error instanceof InputError || error instanceof SessionTargetError || error instanceof FileLinkError || error instanceof ImageRepliesUnavailable || error instanceof ProjectInputError) return failure(id, "unavailable_target", error.message, "not_started")
         // Never leak provider payloads, private URLs, headers or stack traces.
         return failure(id, "operation_failed",
           reads.has(name) ? "Read failed; source may be unavailable" : "Action outcome unknown; inspect current state before another action",
@@ -824,10 +830,10 @@ export async function runStdio(bridge: ReturnType<typeof createBridge>, input: N
       try { request = JSON.parse(line) }
       catch { output(JSON.stringify(failure(null, "invalid_json", "Expected a JSON line", "not_started"))); continue }
       const method = typeof request === "object" && request !== null && "method" in request ? request.method : undefined
-      const projectRead = method === "projects.preview" || method === "projects.list" || method === "projects.detail"
+      const catalogRead = method === "sessions.list" || method === "projects.preview" || method === "projects.list" || method === "projects.detail"
       const historyRead = method === "history" || method === "session.history"
-      if (method === "snapshot.progressive" || historyRead || method === "session.status" || projectRead) {
-        const refresh = bridge.handle(request, emit, historyRead || projectRead ? mutations : undefined).then(emit)
+      if (method === "snapshot.progressive" || historyRead || method === "session.status" || catalogRead) {
+        const refresh = bridge.handle(request, emit, historyRead || catalogRead ? mutations : undefined).then(emit)
         refreshes.add(refresh)
         void refresh.then(() => refreshes.delete(refresh), error => {
           transportError = error

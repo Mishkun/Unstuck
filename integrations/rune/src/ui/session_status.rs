@@ -23,7 +23,7 @@ impl State {
     }
 
     pub(super) fn ensure_session_status(&mut self) {
-        if self.demo || self.show_projects {
+        if self.demo || self.show_projects || self.show_sessions {
             return;
         }
         let key = self.current_session_id().unwrap_or_default();

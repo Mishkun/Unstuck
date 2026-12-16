@@ -13,6 +13,9 @@ use identity::{session_icon, source_icon, Identity};
 mod approval_tray;
 #[path = "sidekick_view.rs"]
 mod sidekick_view;
+#[cfg(test)]
+#[path = "workspace_tests.rs"]
+mod workspace_tests;
 
 const SINGLE_LINE_CONTEXT: f32 = 560.;
 const COMPACT_TITLE_ACTIONS: f32 = 390.;
@@ -34,15 +37,20 @@ fn control(key: &str, name: &str, selected: bool, action: impl Fn(&mut State) + 
         action,
     )
 }
-fn workspace_tab(s: &State, key: &str, name: &str, projects_tab: bool) -> El {
-    let selected = s.show_projects == projects_tab;
-    let remember_focus = s.show_projects != projects_tab && sidekick::visible(s);
-    let face = label(name, 13., 600., if selected { BLUE } else { g::SECONDARY });
+fn workspace_tab(s: &State, index: u8, key: &str, name: &str, path: &str) -> El {
+    let selected = match index {
+        2 => s.show_projects,
+        3 => s.show_sessions,
+        _ => !s.show_projects && !s.show_sessions,
+    };
+    let face = glyph(path, if selected { BLUE } else { g::SECONDARY });
     control_shape(key, name, selected, face)
-        .px(5.)
+        .w(36.)
+        .px(0.)
         .role("tab")
         .checked(selected)
-        .help(format!("{name} (⌘{})", if projects_tab { 2 } else { 1 }))
+        .shortcut_hint(format!("⌘{index}"))
+        .help(format!("{name} (⌘{index})"))
         .border_sides(
             [0., 0., 2., 0.],
             paint(if selected { BLUE } else { g::CLEAR }),
@@ -51,13 +59,11 @@ fn workspace_tab(s: &State, key: &str, name: &str, projects_tab: bool) -> El {
         .instant_changes()
         .hover_fill(paint(g::SELECTED))
         .press_fill(paint(g::SEGMENT))
-        .preserve_focus_on_press(remember_focus)
+        // Let switch_view remember the outgoing editor before the press moves focus.
+        .preserve_focus_on_press(true)
         .on_press(move |s: &mut State, tx: &mut Tx| {
             tx.instant();
-            if remember_focus {
-                tx.blur();
-            }
-            s.switch_workspace(projects_tab, tx);
+            s.switch_view(index, tx);
         })
 }
 fn control_face(
@@ -175,45 +181,39 @@ fn toolbar(s: &State, width: f32, compact: bool) -> El {
         .show_projects
         .then(|| projects::open_control(s, compact))
         .flatten();
-    let compact_project = compact && project_open.is_some();
-    let show_mark = sidebar.map_or(
-        width >= 430. || (!s.show_projects && (320.0..COMPACT_TITLE_ACTIONS).contains(&width)),
-        |sidebar| sidebar >= 250.,
-    );
-    let segments = row()
-        .gap(4.)
-        .center_y()
-        .child(
-            workspace_tab(s, "inbox-tab", "Inbox", false)
-                .w(if show_mark { 62. } else { 58. })
-                .h(28.),
-        )
-        .child(
-            workspace_tab(s, "projects-tab", "Projects", true)
-                .w(if show_mark { 70. } else { 66. })
-                .h(28.),
-        );
+    let compact_detail =
+        compact && (project_open.is_some() || s.show_sessions && s.sessions.reader);
     let mut tabs = row()
         .key("window-tabs")
         .h_full()
-        .pl(if cfg!(target_os = "macos") { 86. } else { 16. })
         .center_y()
-        .gap(6.)
-        .fill(paint(if compact_project { PANEL } else { QUEUE }))
+        .fill(paint(if compact_detail { PANEL } else { QUEUE }))
         .frame_motion(rune::Anim::INSTANT)
         .window_drag();
-    if show_mark {
-        tabs = tabs.child(brand_mark("titlebar-brand", 20., BLUE));
+    if sidebar != Some(sidekick::RAIL_WIDTH) {
+        let segments = row()
+            .key("workspace-tabs")
+            .role("tablist")
+            .label("Workspace")
+            .gap(4.)
+            .center_y()
+            .child(workspace_tab(
+                s, 1, "inbox-tab", "Inbox",
+                "M1.5 9 4 3h8l2.5 6v4h-13ZM1.5 9h4l1 2h3l1-2h4",
+            ))
+            .child(workspace_tab(
+                s, 2, "projects-tab", "Projects",
+                "M1.5 4Q1.5 2.5 3 2.5h3l2 2h5q1.5 0 1.5 1.5v6q0 1.5-1.5 1.5H3q-1.5 0-1.5-1.5Z",
+            ))
+            .child(workspace_tab(
+                s, 3, "sessions-tab", "Sessions",
+                "M3 2h6q1.5 0 1.5 1.5v4Q10.5 9 9 9H5l-3.5 2V3.5Q1.5 2 3 2ZM13 6q1.5 0 1.5 1.5v7L11 12.5H7q-1.5 0-1.5-1.5",
+            ));
+        // Leave only the native traffic lights to the left of the tabs.
+        tabs = tabs
+            .pl(if cfg!(target_os = "macos") { 86. } else { 16. })
+            .child(segments);
     }
-    tabs = if sidebar == Some(sidekick::RAIL_WIDTH) {
-        row()
-            .key("window-tabs")
-            .h_full()
-            .fill(paint(QUEUE))
-            .window_drag()
-    } else {
-        tabs.child(segments)
-    };
     if let Some(sidebar) = sidebar {
         tabs = tabs.w(sidebar);
     }
@@ -234,7 +234,7 @@ fn toolbar(s: &State, width: f32, compact: bool) -> El {
         .gap(if project_header.is_some() { 16. } else { 6. })
         .center_y()
         .fill(paint(
-            if project_header.is_some() || compact_project || !compact && !s.show_projects {
+            if project_header.is_some() || compact_detail || !compact && !s.show_projects {
                 PANEL
             } else {
                 QUEUE
@@ -242,9 +242,11 @@ fn toolbar(s: &State, width: f32, compact: bool) -> El {
         ))
         .frame_motion(rune::Anim::INSTANT)
         .window_drag();
-    let selected = s
-        .selected_row()
-        .filter(|_| !s.show_projects && (!compact || s.compact_reader));
+    let selected = if !s.show_projects && !s.show_sessions && (!compact || s.compact_reader) {
+        s.selected_row()
+    } else {
+        None
+    };
     if let Some(context) = project_header {
         header = header.child(context);
     } else if let (Some(selected), Some(sidebar)) = (selected, sidebar) {
@@ -280,6 +282,8 @@ fn toolbar(s: &State, width: f32, compact: bool) -> El {
     }
     let updated = if s.show_projects {
         projects::last_updated(s)
+    } else if s.show_sessions {
+        None
     } else {
         s.synced
     };
@@ -627,6 +631,7 @@ fn sidebar(s: &State, compact: bool, rail: bool, width: f32) -> El {
     let hidden = s.hidden;
     let mut contents = col()
         .key("queue-scroll")
+            .on_scroll_offset(s.track_scroll("queue-scroll"))
         .grow(1.)
         .min_h(0.)
         .px(SIDEBAR_FRAME_INSET)
@@ -1032,6 +1037,7 @@ fn reader(s: &State, cx: &mut Cx<State>, compact: bool) -> El {
     let pane_width = reader_width(s, width, compact);
     let mut scroll = col()
         .key("reader-scroll")
+            .on_scroll_offset(s.track_scroll("reader-scroll"))
         .radius(g::READER_RADIUS)
         .focus_light()
         .chain_on_focus_change(|s: &mut State, focused, _| s.selecting_text = focused)
@@ -1314,7 +1320,7 @@ fn legend(s: &State, width: f32, compact: bool) -> El {
                 &s.notice
             }
         })
-    } else if !s.notice.is_empty() {
+    } else if s.show_sessions || !s.notice.is_empty() {
         &s.notice
     } else {
         &s.stale
@@ -1345,7 +1351,7 @@ fn legend(s: &State, width: f32, compact: bool) -> El {
     } else {
         bar.h(32.)
     };
-    let approval = !s.show_projects && approvals::selected(s);
+    let approval = !s.show_projects && !s.show_sessions && approvals::selected(s);
     let mut space = width - if pinned && !approval { 230. } else { 100. };
     let mut hints = if embedded {
         sidekick::focused_hints(s)
@@ -1492,7 +1498,27 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     } else {
         sidekick_layout.is_none() && width < 740.
     };
-    let pane = if s.show_projects {
+    let pane = if s.show_sessions {
+        let panes = row().key("sessions-panes").instant_entrances().min_w(0.);
+        if compact {
+            panes.child(if s.sessions.reader {
+                super::sessions::reader(s, true, cx).w_full()
+            } else {
+                super::sessions::sidebar(s, true, cx).w_full()
+            })
+        } else {
+            let queue = sidebar_width(s, width);
+            panes
+                .child(super::sessions::sidebar(s, false, cx).w(queue).min_w(queue))
+                .child(super::sessions::reader(s, false, cx).grow(1.).min_w(0.))
+                .child(sidebar_split(s, width, el(), el()).pin(
+                    Some(0.),
+                    Some(0.),
+                    Some(0.),
+                    Some(0.),
+                ))
+        }
+    } else if s.show_projects {
         let mut panes = row().key("projects-panes").instant_entrances().min_w(0.);
         if !sidekick_layout
             .as_ref()
@@ -1546,7 +1572,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .key("window")
         .on_layout_tx(sidekick::window_layout)
         .on_paste_content(|s: &mut State, content, tx| {
-            if sidekick::embedded_focus(s, tx) {
+            if s.show_sessions || sidekick::embedded_focus(s, tx) {
                 return;
             }
             if s.show_projects {
@@ -1556,7 +1582,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             }
         })
         .on_key_preview(move |s: &mut State, e, tx| {
-            if sidekick::chord(s, e, tx) {
+            if !s.show_sessions && sidekick::chord(s, e, tx) {
                 return true;
             }
             if sidekick::embedded_focus(s, tx) {
@@ -1564,14 +1590,14 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             }
             s.notice.clear();
             keyboard::workspace_chord(s, e, tx)
-                || approvals::preview_key(s, e, tx, compact)
+                || (!s.show_sessions && approvals::preview_key(s, e, tx, compact))
                 || keyboard::send_chord(s, e, compact)
         })
         .on_window_focus(|s: &mut State, focused, tx| {
             s.window_focused = focused;
             crate::sidekick_terminal::window_focus(s, focused);
             if focused {
-                if !sidekick::embedded_focus(s, tx) {
+                if !s.show_sessions && !sidekick::embedded_focus(s, tx) {
                     cards::preview_focus(s, tx);
                 }
             } else {

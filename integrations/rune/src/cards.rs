@@ -1724,7 +1724,7 @@ fn can_send(row: &Value, e: &Editor) -> bool {
 
 pub fn restore_composer_focus(s: &mut State, tx: &mut rune::Tx) {
     if let Some(id) = s.cards.focus_reply.take() {
-        if s.selected.as_deref() == Some(&id) && !s.show_projects {
+        if s.selected.as_deref() == Some(&id) && !s.show_projects && !s.show_sessions {
             tx.focus_when_shown(format!("reply-{id}"), false);
         }
     }

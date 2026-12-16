@@ -3,8 +3,8 @@ use rune::{Key, KeyEvent, Tx};
 
 pub(super) type Hint = (&'static str, &'static str);
 const GLOBAL: &[Hint] = &[
-    ("1/2", "Inbox / Projects"),
-    ("⌘1/⌘2", "Inbox / Projects while editing"),
+    ("1/2/3", "Inbox / Projects / Sessions"),
+    ("⌘1/⌘2/⌘3", "Inbox / Projects / Sessions while editing"),
     ("r", "Refresh"),
     ("Tab/⇧Tab", "Next / previous control"),
     ("↩", "Activate control"),
@@ -14,7 +14,7 @@ const GLOBAL: &[Hint] = &[
     ("⌘W/⌘Q", "Close / quit"),
 ];
 const LEADER: &[Hint] = &[
-    ("1/2", "Inbox / Projects"),
+    ("1/2/3", "Inbox / Projects / Sessions"),
     (";", "Status menu · Rex"),
     ("r", "Reload"),
     ("?", "Keys"),
@@ -22,14 +22,17 @@ const LEADER: &[Hint] = &[
 ];
 
 fn reader_visible(s: &State, compact: bool) -> bool {
-    !s.show_projects && s.selected_row().is_some() && (!compact || s.compact_reader)
+    !s.show_projects
+        && !s.show_sessions
+        && s.selected_row().is_some()
+        && (!compact || s.compact_reader)
 }
 
 fn leader_hints(s: &State, compact: bool) -> Vec<Hint> {
     let mut hints = LEADER.to_vec();
     if s.show_projects {
         hints.extend([("t", "Tasks"), ("m", "Sessions")]);
-    } else {
+    } else if !s.show_sessions {
         hints.extend([("X", "Hidden queue"), ("H", "Settled filter")]);
         if reader_visible(s, compact)
             && cards::key_hints(s)
@@ -77,7 +80,7 @@ pub(super) fn screen_hints(s: &State, compact: bool) -> Vec<Hint> {
             ("Esc", "Exit selection"),
         ];
     }
-    if !s.show_projects && !s.hidden && approvals::selected(s) {
+    if !s.show_projects && !s.show_sessions && !s.hidden && approvals::selected(s) {
         let settled = s
             .selected
             .as_deref()
@@ -113,6 +116,13 @@ pub(super) fn screen_hints(s: &State, compact: bool) -> Vec<Hint> {
             ("⌘↩", "Send if ready"),
             ("Tab", "Next field"),
         ];
+    }
+    if s.show_sessions {
+        let mut hints = vec![("j/k", "Move"), ("l", "Open session")];
+        if !compact || s.sessions.reader {
+            hints.extend([("i", "Write to session"), ("h / Esc", "Back to list")]);
+        }
+        return hints;
     }
     if s.show_projects {
         let mut hints = Vec::new();
@@ -211,7 +221,7 @@ pub(super) fn reference(s: &State, compact: bool) -> Vec<(&'static str, Vec<Hint
                 ("⌘W", "Close sidekick"),
             ],
         ));
-    } else {
+    } else if !s.show_sessions {
         sections.push((
             "SIDEKICK",
             vec![
@@ -398,18 +408,26 @@ fn command_text<'a>(text: &'a str, event: &KeyEvent, tx: &Tx) -> &'a str {
     }
 }
 
+fn workspace_index(key: &Key) -> Option<u8> {
+    match key {
+        Key::Text(text) => match text.as_str() {
+            "1" => Some(1),
+            "2" => Some(2),
+            "3" => Some(3),
+            _ => None,
+        },
+        Key::Command(digit @ '1'..='3') => Some(*digit as u8 - b'0'),
+        _ => None,
+    }
+}
+
 pub(super) fn workspace_chord(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     let m = event.mods;
     if !m.cmd || m.ctrl || m.alt || m.shift {
         return false;
     }
-    let Key::Text(input) = &event.key else {
+    let Some(index) = workspace_index(&event.key) else {
         return false;
-    };
-    let projects_tab = match input.as_str() {
-        "1" => false,
-        "2" => true,
-        _ => return false,
     };
     if s.help
         || s.close_prompt
@@ -419,18 +437,8 @@ pub(super) fn workspace_chord(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> b
         return false;
     }
     s.leader = false;
-    if s.show_projects != projects_tab {
-        tx.instant();
-        let leaving = tx.focused().map(str::to_owned);
-        let returning = s.workspace_focus.take();
-        let history_return = s.has_session_history_origin();
-        tx.blur();
-        s.switch_workspace(projects_tab, tx);
-        s.workspace_focus = leaving;
-        if let Some(key) = returning.filter(|_| !history_return) {
-            tx.focus_when_shown(key, true);
-        }
-    }
+    tx.instant();
+    s.switch_view(index, tx);
     true
 }
 
@@ -438,6 +446,9 @@ pub(super) fn send_chord(s: &mut State, event: &KeyEvent, compact: bool) -> bool
     let m = event.mods;
     let send = event.key == Key::Enter && m.cmd && !m.ctrl && !m.alt && !m.shift;
     if send && !s.leader && !s.help && !s.close_prompt && s.snooze.is_none() {
+        if s.show_sessions {
+            return (!compact || s.sessions.reader) && super::sessions::send(s);
+        }
         if s.show_projects {
             return !projects::creation_open(s) && projects::send_followup(s);
         }
@@ -450,7 +461,7 @@ pub(super) fn send_chord(s: &mut State, event: &KeyEvent, compact: bool) -> bool
 }
 
 pub(crate) fn key(s: &mut State, event: &KeyEvent, tx: &mut Tx, compact: bool) -> bool {
-    if sidekick::chord(s, event, tx) {
+    if !s.show_sessions && sidekick::chord(s, event, tx) {
         return true;
     }
     // The browser/terminal has already had the key. Keep any unhandled
@@ -498,7 +509,9 @@ pub(crate) fn key(s: &mut State, event: &KeyEvent, tx: &mut Tx, compact: bool) -
     let ctrl = event.mods.ctrl && !event.mods.cmd && !event.mods.alt && !event.mods.shift;
     // The key layer can run before preview when no element has focus. Either
     // path consumes the confirmation chord; letter shortcuts run only below.
-    if approvals::preview_key(s, event, tx, compact) || send_chord(s, event, compact) {
+    if (!s.show_sessions && approvals::preview_key(s, event, tx, compact))
+        || send_chord(s, event, compact)
+    {
         return true;
     }
     if ctrl
@@ -525,7 +538,7 @@ pub(crate) fn key(s: &mut State, event: &KeyEvent, tx: &mut Tx, compact: bool) -
     }
     if tx.text_focused() {
         if event.key == Key::Escape {
-            if s.show_projects || !cards::keyboard(s, "leave-edit", tx) {
+            if s.show_projects || s.show_sessions || !cards::keyboard(s, "leave-edit", tx) {
                 tx.blur();
             }
             s.editing = false;
@@ -538,7 +551,7 @@ pub(crate) fn key(s: &mut State, event: &KeyEvent, tx: &mut Tx, compact: bool) -
     {
         return projects::keyboard(s, "toggle-session-settlement", tx);
     }
-    if tx.focused() == Some("reader-scroll") && s.selecting_text {
+    if !s.show_sessions && tx.focused() == Some("reader-scroll") && s.selecting_text {
         if event.key == Key::Escape {
             tx.blur();
             return true;
@@ -554,18 +567,17 @@ pub(crate) fn key(s: &mut State, event: &KeyEvent, tx: &mut Tx, compact: bool) -
     }
     let leader = std::mem::take(&mut s.leader);
     if event.mods.cmd || event.mods.ctrl || event.mods.alt {
-        return false;
+        return s.show_sessions && !leader && super::sessions::key(s, event, input, tx, compact);
     }
     if input == "?" {
         s.help = true;
         return true;
     }
+    if let Some(index) = workspace_index(&event.key) {
+        s.switch_view(index, tx);
+        return true;
+    }
     match input {
-        "1" | "2" => {
-            tx.blur();
-            s.switch_workspace(input == "2", tx);
-            return true;
-        }
         "r" => {
             if !(leader
                 && (if s.show_projects {
@@ -585,11 +597,11 @@ pub(crate) fn key(s: &mut State, event: &KeyEvent, tx: &mut Tx, compact: bool) -
             }
             return true;
         }
-        "H" if !s.show_projects => {
+        "H" if !s.show_projects && !s.show_sessions => {
             s.toggle_settled();
             return true;
         }
-        "X" if !s.show_projects => {
+        "X" if !s.show_projects && !s.show_sessions => {
             tx.blur();
             s.hidden_view();
             return true;
@@ -600,6 +612,9 @@ pub(crate) fn key(s: &mut State, event: &KeyEvent, tx: &mut Tx, compact: bool) -
         }
         _ if leader && !(s.show_projects && matches!(input, "t" | "m")) => return true,
         _ => {}
+    }
+    if s.show_sessions {
+        return super::sessions::key(s, event, input, tx, compact);
     }
     let action = if event.key == Key::Escape { "h" } else { input };
     if !s.show_projects && !s.hidden && approvals::selected(s) {

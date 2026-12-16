@@ -7,6 +7,8 @@ mod keyboard;
 pub(crate) use keyboard::key as project_work_key;
 mod reader;
 mod session_status;
+mod sessions;
+pub use sessions::fixture_all_sessions;
 mod session_settlement;
 pub(crate) mod session_host;
 pub(crate) mod sidekick;
@@ -63,7 +65,10 @@ pub struct State {
     pub demo: bool,
     loaded: bool,
     pub(crate) show_projects: bool,
-    workspace_focus: Option<String>,
+    pub(crate) show_sessions: bool,
+    pub(crate) sessions: sessions::Sessions,
+    workspace_focus: [Option<String>; 3],
+    view_scroll: std::rc::Rc<std::cell::RefCell<[HashMap<String, f32>; 3]>>,
     session_history_origin: Option<String>,
     hidden: bool,
     include_settled: bool,
@@ -806,7 +811,7 @@ impl State {
         }
         if let Err(error) = result {
             if self.selected.is_none()
-                && !self.show_projects
+                && !self.show_projects && !self.show_sessions
                 && let Some(id) = self
                     .queue()
                     .into_iter()
@@ -846,8 +851,63 @@ impl State {
             }
         }
     }
+    pub(crate) fn track_scroll(&self, key: impl Into<String>) -> impl Fn(rune::ScrollPos) + 'static {
+        let offsets = self.view_scroll.clone();
+        let key = key.into();
+        let index = self.view_index();
+        move |pos| {
+            let mut offsets = offsets.borrow_mut();
+            if let Some(value) = offsets[index].get_mut(&key) {
+                *value = pos.offset[1];
+            } else {
+                // A workspace has one list and one current reader.
+                if key.starts_with("project-reader-") || key.starts_with("sessions-history-") {
+                    offsets[index].retain(|k,_| !k.starts_with("project-reader-") && !k.starts_with("sessions-history-"));
+                }
+                offsets[index].insert(key.clone(), pos.offset[1]);
+            }
+        }
+    }
+
+    fn view_index(&self) -> usize {
+        if self.show_sessions { 2 } else { usize::from(self.show_projects) }
+    }
+
+    fn switch_view(&mut self, view: u8, tx: &mut rune::Tx) {
+        if !(1..=3).contains(&view) { return; }
+        let from = self.view_index();
+        let to = usize::from(view - 1);
+        if from == to { return; }
+        tx.instant();
+        self.workspace_focus[from] = tx.focused().map(str::to_owned);
+        tx.blur();
+        self.focus_light = None;
+        let returning = self.show_projects && view == 1 && self.has_session_history_origin();
+        if view == 3 {
+            self.show_sessions = true;
+            self.show_projects = false;
+            self.snooze = None;
+            self.editing = false;
+            self.leader = false;
+            self.notice.clear();
+            self.load_sessions(false);
+            self.reconcile_sessions(false);
+            sidekick::reconcile(self, tx);
+        } else {
+            self.switch_workspace(view == 2, tx);
+        }
+        if !returning {
+            for (key, y) in &self.view_scroll.borrow()[to] {
+                tx.scroll_to_instant(key.clone(), 0., *y);
+            }
+            if let Some(key) = self.workspace_focus[to].take() {
+                tx.focus_when_shown(key, true);
+            }
+        }
+    }
+
     fn tab(&mut self, projects_tab: bool) {
-        self.workspace_focus = None;
+        self.show_sessions = false;
         self.notice.clear();
         self.leader = false;
         self.editing = false;
@@ -857,7 +917,6 @@ impl State {
             projects::prewarm(self);
         } else {
             self.session_history_origin = None;
-            projects::clear_session_history(self);
             self.refresh();
         }
     }
@@ -898,7 +957,10 @@ impl State {
     }
 
     fn refresh_tab(&mut self) {
-        if self.show_projects {
+        if self.show_sessions {
+            self.load_sessions(true);
+            self.refresh();
+        } else if self.show_projects {
             projects::refresh(self);
         } else {
             approvals::check(self);
@@ -1034,6 +1096,7 @@ impl State {
     fn apply_live(&mut self, mut data: Value, partial: bool) {
         // Inspect only bridge publications, before merging cached rows or local receipts.
         self.observe_publications(&data, partial);
+        if self.show_sessions { self.reconcile_sessions(false); }
         let msg_sources = if partial && data["messages"].is_array() {
             vec![data["sourceID"].clone()]
         } else if partial {
@@ -1159,7 +1222,8 @@ pub fn may_close(s: &mut State) -> bool {
     if s.demo
         || !(cards::has_unsaved(s)
             || projects::creation_unsaved(s)
-            || projects::followup_unsaved(s))
+            || projects::followup_unsaved(s)
+            || s.sessions.unsaved())
     {
         return true;
     }
@@ -1322,7 +1386,15 @@ fn poll_at(s: &mut State, visible: bool, tx: &mut rune::Tx, now: Instant) -> boo
                     }
                 }
             }
-            "session.history" => projects::received(s, event.id, &method, result),
+            "sessions.list" => s.receive_sessions(event.id, result),
+            "sessions.send" => sessions::sent(s, event.id, &params, result, unknown),
+            "session.history" => {
+                let first = s.sessions.history.awaiting_first(event.id);
+                projects::received(s, event.id, &method, result);
+                if first && s.show_sessions && let Some(id) = &s.sessions.selected {
+                    tx.scroll_to_bottom_instant(sessions::history_key(id));
+                }
+            }
             "history" => {
                 s.receive_history(event.id, &params, result);
             }
@@ -1388,7 +1460,7 @@ fn poll_at(s: &mut State, visible: bool, tx: &mut rune::Tx, now: Instant) -> boo
                     // visible queue row. Refreshes, retries and keyboard input land immediately.
                     let target = params["messageID"].as_str().filter(|id| {
                         visible
-                            && !s.show_projects
+                            && !s.show_projects && !s.show_sessions
                             && !s.hidden
                             && !s.include_settled
                             && (method == "reply"
@@ -1448,6 +1520,7 @@ fn poll_at(s: &mut State, visible: bool, tx: &mut rune::Tx, now: Instant) -> boo
         }
     }
     if s.next_refresh.is_some_and(|at| now >= at) {
+        if visible && s.show_sessions { s.load_sessions(false); }
         s.next_refresh = Some(now + Duration::from_secs(if s.window_visible { 10 } else { 300 }));
         if s.snapshot_request.is_none() {
             s.refresh();
@@ -1471,7 +1544,7 @@ fn poll_at(s: &mut State, visible: bool, tx: &mut rune::Tx, now: Instant) -> boo
     // At rest Rune stops drawing. A deadline must wake the poll hook even
     // when the session changes without publishing another Inbox message.
     if visible
-        && !s.show_projects
+        && !s.show_projects && !s.show_sessions
         && s.session_status_request.is_none()
         && let Some(next) = s.session_status_next
     {
