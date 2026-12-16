@@ -213,7 +213,7 @@ pub(super) fn recovery_view(row: &Value, e: &Editor) -> Option<El> {
                     .help(g::system_copy(&e.status))
                     .focusable(true)
                     .press_on_return()
-                    .focus_ring(g::FOCUS_WIDTH, 2., g::paint(g::FOCUS))
+                    .focus_light()
                     .disabled(!recovery_ready(e))
                     .on_press(move |s: &mut State| keyboard::action(s, recovery.token)),
             ),
@@ -450,7 +450,7 @@ pub(super) fn checklist_view(
                     .fill(paint(CLEAR))
                     .role("radio")
                     .checked(i == selected)
-                    .on_focus_change(move |s: &mut State, focused, _| {
+                    .chain_on_focus_change(move |s: &mut State, focused, _| {
                         if focused {
                             select_step(s, &focus, i);
                         }
@@ -596,7 +596,7 @@ fn note_view(step: &Step, e: &Editor, id: &str, i: usize, loading: bool, disable
             text_input(&step.note, TextStyle::new(13., 400.).lh(20.))
                 .key(format!("step-note-{}", step.id))
                 .on_key_preview(keyboard::field_key)
-                .on_focus_change(move |s: &mut State, focused, _| {
+                .chain_on_focus_change(move |s: &mut State, focused, _| {
                     s.editing = focused;
                     entry(s, &note_focus).focused_step = focused.then_some(i);
                 })
@@ -621,7 +621,7 @@ fn note_view(step: &Step, e: &Editor, id: &str, i: usize, loading: bool, disable
                 .color(ink())
                 .caret_color(accent())
                 .selection_color(accent().alpha(0.26))
-                .focus_ring(g::FOCUS_WIDTH, 2., g::paint(g::FOCUS))
+                .focus_light().focus_ring_always()
                 .disabled(disabled)
                 .read_only(disabled)
                 .on_edit(move |s: &mut State| &mut entry(s, &target).steps[i].note)

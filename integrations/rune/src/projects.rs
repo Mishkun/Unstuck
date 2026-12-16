@@ -1,4 +1,5 @@
 //! Native project queue and reader. Request IDs fence superseded navigation.
+use crate::graphite::FocusLight as _;
 use crate::graphite::{self as g, paint, ACCENT, BODY, LINE, SECONDARY, SEGMENT, SELECTED};
 use crate::ui::State;
 use chrono::{DateTime, Local};
@@ -780,7 +781,7 @@ fn button(key: impl Into<String>, title: impl Into<String>, primary: bool) -> El
         .py(6.)
         .radius(4.)
         .frame_motion(rune::Anim::INSTANT)
-        .focus_ring(g::FOCUS_WIDTH, 0., g::paint(g::FOCUS))
+        .focus_light()
         .child(
             text(title)
                 .font(TextStyle::new(12.5, 550.).lh(16.))

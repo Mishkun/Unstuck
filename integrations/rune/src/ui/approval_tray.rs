@@ -140,10 +140,9 @@ fn note(s: &State, enabled: bool) -> El {
         .selection_color(paint(g::ACCENT).alpha(0.26))
         .fill(paint(g::WELL))
         .border(1., paint(g::LINE))
-        .focus_border(paint(g::ACCENT))
-        .focus_ring(g::FOCUS_WIDTH, 1., g::paint(g::FOCUS))
+        .focus_light().focus_ring_always()
         .read_only(!enabled)
-        .on_focus_change(|s: &mut State, focused, _| s.editing = focused)
+        .chain_on_focus_change(|s: &mut State, focused, _| s.editing = focused)
         .on_edit(|s: &mut State| &mut s.approvals.note);
     if s.demo {
         field.on_mount(|_: &mut State, tx| tx.focus_when_shown(approvals::NOTE, true))

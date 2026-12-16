@@ -118,7 +118,7 @@ fn system_theme_change_repaints_the_same_open_inbox() {
     let mut ui = native_ui();
     let selected = ui.state.selected.clone();
     let row = ui.presented("row-release").unwrap().0;
-    for (dark, background) in [(false, "#F8FBFA"), (true, "#0A0E0F"), (false, "#F8FBFA")] {
+    for (dark, background) in [(false, "#F8F8FF"), (true, "#101026"), (false, "#F8F8FF")] {
         ui.set_system_dark(dark);
         ui.frame(1.);
         let expected = rune::color::hex(background).unwrap();
@@ -2363,4 +2363,27 @@ fn cross_tab_jumps_land_on_the_first_frame_like_the_tab_control() {
         assert!(!shows(&ui, "project-work-needs-you"), "{open:?}");
         assert_landed(&mut ui, &format!("{width} {open:?} Needs you row"));
     }
+}
+
+#[test]
+fn keyboard_light_follows_the_control_without_moving_rows() {
+    let mut state = State::default();
+    fixture(&mut state);
+    state.window_visible = true;
+    state.window_focused = true;
+    let mut ui = Runtime::new(state, view, (1080., 760.), Env::default());
+    ui.frame(0.);
+    let row = |ui: &Runtime<State>| ui.elements().into_iter()
+        .find(|e| e.key.as_deref() == Some("row-release")).unwrap();
+    let before = row(&ui);
+    ui.update(|_, tx| tx.focus("row-release", true));
+    ui.frame(0.);
+    assert_eq!(row(&ui).rect, before.rect);
+    assert!(row(&ui).loop_phase.is_some());
+    ui.update(|_, tx| tx.focus("refresh", false));
+    ui.frame(0.);
+    assert_eq!(ui.state.focus_light.as_deref(), Some("refresh"));
+    ui.frame(0.25);
+    assert!(ui.presented_pose("row-release").unwrap().shadows().is_empty());
+    assert!(ui.presented_pose("refresh").unwrap().shadows().iter().any(|shadow| shadow.inset));
 }

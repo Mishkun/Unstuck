@@ -1,5 +1,6 @@
 //! Card-owned editing state. IDs are opaque: never strip a federation owner.
 //! Mutations are explicit, single-shot, and fenced by item + edit generation.
+use crate::graphite::FocusLight as _;
 use std::collections::{BTreeMap, HashMap};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -1498,7 +1499,7 @@ pub(crate) fn button_style(label: &str, face: El) -> El {
         .label(label)
         .focusable(true)
         .press_on_return()
-        .focus_ring(g::FOCUS_WIDTH, 2.0, g::paint(g::FOCUS))
+        .focus_light()
 }
 
 pub(crate) fn primary_button(button: El, enabled: bool) -> El {
@@ -1626,7 +1627,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                         .checked(selected)
                         .focusable(true)
                         .press_on_return()
-                        .focus_ring(g::FOCUS_WIDTH, 3.0, g::paint(g::FOCUS))
+                        .focus_light()
                         .disabled(disabled)
                         .child(
                             row()
@@ -1800,7 +1801,7 @@ pub fn footer(s: &State, compact: bool, cx: &Cx<State>) -> El {
     let primary = primary_button(button_face(label, primary_face, !allowed, send), allowed)
         .key("card-primary")
         .color(paint(ink))
-        .focus_ring(g::FOCUS_WIDTH, 3.0, g::paint(g::FOCUS));
+        .focus_light();
     let mut actions = row()
         .key("reply-actions")
         .w_full()
@@ -2329,7 +2330,7 @@ fn native_view(mut body: El, row: &Value, e: &Editor, id: &str, disabled: bool) 
             .w_full()
             .key(format!("card-field-{field_index}"))
             .focusable(!disabled && spec["options"].as_array().is_none_or(|a| a.is_empty()))
-            .focus_ring(g::FOCUS_WIDTH, 2.0, g::paint(g::FOCUS)),
+            .focus_light(),
         );
         if !str_at(spec, "description").is_empty() {
             body = body.child(markdown(str_at(spec, "description"), message_target(row)));
@@ -2407,7 +2408,7 @@ fn native_view(mut body: El, row: &Value, e: &Editor, id: &str, disabled: bool) 
             let input = text_input(&field.custom, TextStyle::new(15.0, 400.0).lh(23.0))
                 .key(format!("native-{id}-{key}"))
                 .on_key_preview(keyboard::field_key)
-                .on_focus_change(|s: &mut State, focused, _| s.editing = focused)
+                .chain_on_focus_change(|s: &mut State, focused, _| s.editing = focused)
                 .label(format!("Custom answer: {}", str_at(spec, "title")))
                 .placeholder(
                     spec["placeholder"].as_str().unwrap_or("Your answer"),
@@ -2426,7 +2427,7 @@ fn native_view(mut body: El, row: &Value, e: &Editor, id: &str, disabled: bool) 
                 .color(ink())
                 .caret_color(accent())
                 .selection_color(accent().alpha(0.26))
-                .focus_border(accent())
+                .focus_light().focus_ring_always()
                 .disabled(disabled)
                 .read_only(disabled)
                 .on_edit(move |s: &mut State| {

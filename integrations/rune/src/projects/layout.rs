@@ -53,7 +53,7 @@ fn segment(key: &str, title: &str, count: usize, active: bool, command: &'static
         .border(1., paint(if active { LINE } else { CLEAR }))
         .hover_fill(paint(SELECTED))
         .frame_motion(rune::Anim::INSTANT)
-        .focus_ring(g::FOCUS_WIDTH, 0., g::paint(g::FOCUS))
+        .focus_light()
         .child(ink(
             title,
             12.5,
@@ -98,7 +98,7 @@ fn context_header(s: &State, compact: bool, stacked: bool) -> Option<El> {
             .hover_fill(paint(SELECTED))
             .focusable(true)
             .press_on_return()
-            .focus_ring(g::FOCUS_WIDTH, 0., g::paint(g::FOCUS))
+            .focus_light()
             .child(stroke(CHEVRON_LEFT, ACCENT))
             .on_press(|s: &mut State, tx: &mut rune::Tx| {
                 keyboard(s, "h", tx);
@@ -157,7 +157,7 @@ fn context_header(s: &State, compact: bool, stacked: bool) -> Option<El> {
                 .focusable(true)
                 .press_on_return()
                 .hover_fill(paint(SELECTED))
-                .focus_ring(g::FOCUS_WIDTH, 0., g::paint(g::FOCUS))
+                .focus_light()
                 .child(g::caption(state_label.to_uppercase(), tone))
                 .child(stroke(CHEVRON_DOWN, tone))
                 .on_press(work::open_status),
@@ -251,7 +251,6 @@ fn selection(selected: bool) -> El {
         .border(1., paint(if selected { LINE } else { CLEAR }))
         .hover_fill(paint(SELECTED))
         .focusable(true)
-        .focus_ring(g::FOCUS_WIDTH, 0., g::paint(g::FOCUS))
         .frame_motion(rune::Anim::INSTANT)
 }
 
@@ -437,7 +436,7 @@ fn catalog_row(
                 .help_when_truncated(trailing),
         );
     let mut item = selection(selected)
-        .key(key.clone())
+        .key(key.clone()).focus_light()
         .px(FRAME_INSET)
         .py(7.)
         .gap(4.)
@@ -445,7 +444,7 @@ fn catalog_row(
         .label(&desc)
         .help(desc)
         .press_on_return()
-        .on_focus_change({
+        .chain_on_focus_change({
             let path = path.clone();
             move |s: &mut State, focused, _| {
                 if focused {
@@ -561,7 +560,7 @@ fn catalog(s: &State, width: f32) -> El {
                 .focusable(true)
                 .press_on_return()
                 .fill(paint(PANEL))
-                .focus_ring(g::FOCUS_WIDTH, 0., g::paint(g::FOCUS))
+                .focus_light()
                 .hover_fill(paint(SELECTED))
                 .h(35.)
                 .child(
@@ -672,13 +671,13 @@ fn task_row(p: &Projects, task: &Task, detail: &Detail) -> El {
     let rank = task_rank(task);
     let selected = p.cursor.as_ref() == Some(&key);
     let mut item = selection(selected)
-        .key(key.clone())
+        .key(key.clone()).focus_light()
         .px(FRAME_INSET)
         .py(6.)
         .role("button")
         .label(format!("{} · {}", task.title, task.id))
         .help(format!("{} · {}", task.title, task.id))
-        .on_focus_change({
+        .chain_on_focus_change({
             let key = key.clone();
             move |s: &mut State, focused, _| {
                 if focused {
@@ -783,7 +782,7 @@ fn tasks(p: &Projects, detail: &Detail) -> El {
             let open = keyboard::closed_expanded(p);
             list = list.child(
                 selection(p.cursor.as_deref() == Some(keyboard::CLOSED))
-                    .key(keyboard::CLOSED)
+                    .key(keyboard::CLOSED).focus_light()
                     .mt(8.)
                     .h(32.)
                     .px(FRAME_INSET)
@@ -796,7 +795,7 @@ fn tasks(p: &Projects, detail: &Detail) -> El {
                         "Expand closed tasks"
                     })
                     .press_on_return()
-                    .on_focus_change(|s: &mut State, focused, _| {
+                    .chain_on_focus_change(|s: &mut State, focused, _| {
                         if focused {
                             row_target(s, keyboard::CLOSED);
                         }
@@ -875,7 +874,7 @@ fn session_row(s: &State, session: &Session, captain: bool, main: bool) -> El {
         .press_on_return()
         .radius(5.)
         .hover_fill(paint(SEGMENT))
-        .focus_ring(g::FOCUS_WIDTH, 0., g::paint(g::FOCUS))
+        .focus_light()
         .child(stroke(
             if expanded {
                 CHEVRON_DOWN
@@ -908,7 +907,7 @@ fn session_row(s: &State, session: &Session, captain: bool, main: bool) -> El {
         .child(disclosure);
     let external_key = key.clone();
     let mut item = selection(selected)
-        .key(key.clone())
+        .key(key.clone()).focus_light()
         .px(FRAME_INSET)
         .py(6.)
         .role("button")
@@ -928,7 +927,7 @@ fn session_row(s: &State, session: &Session, captain: bool, main: bool) -> El {
         } else {
             &id
         })
-        .on_focus_change({
+        .chain_on_focus_change({
             let id = id.clone();
             move |s: &mut State, focused, tx| {
                 if focused {
@@ -996,7 +995,7 @@ fn session_row(s: &State, session: &Session, captain: bool, main: bool) -> El {
                     .help(format!("{action} session · ⇧⌘S. New Inbox posts restore it automatically."))
                     .focusable(true).press_on_return()
                     .hover_fill(paint(SEGMENT))
-                    .focus_ring(g::FOCUS_WIDTH, 0., g::paint(g::FOCUS))
+                    .focus_light()
                     .child(g::caption(action, ACCENT))
                     .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                         tx.instant();
@@ -1063,8 +1062,8 @@ fn overview(context: &work::WorkContext) -> El {
                 .press_on_return()
                 .radius(4.)
                 .hover_fill(paint(SELECTED))
-                .focus_ring(g::FOCUS_WIDTH, 0., g::paint(g::FOCUS))
-                .on_focus_change(move |s: &mut State, focused, _| {
+                .focus_light()
+                .chain_on_focus_change(move |s: &mut State, focused, _| {
                     if focused {
                         row_target(s, key);
                     }
@@ -1145,12 +1144,12 @@ fn needs_you(s: &State, path: &str) -> Option<El> {
                 .press_on_return()
                 .radius(5.)
                 .hover_fill(paint(SELECTED))
-                .focus_ring(g::FOCUS_WIDTH, 0., g::paint(g::FOCUS))
+                .focus_light()
                 .child(type_glyph(request, true, false).key(format!("project-request-type-{id}")))
                 .child(seam(22., 0., HAIR))
                 .child(ink(title, 13., 450., 18., BODY).grow(1.).min_w(0.).wrap())
                 .child(fact(elapsed, 18., META).key(format!("project-request-age-{id}")))
-                .on_focus_change(move |s: &mut State, focused, _| {
+                .chain_on_focus_change(move |s: &mut State, focused, _| {
                     if focused {
                         row_target(s, &key);
                     }
@@ -1167,11 +1166,13 @@ fn reader(s: &State, compact: bool, cx: &Cx<State>) -> El {
     let p = &s.projects;
     let mut pane = col()
         .key("projects-panel")
+        .radius(g::READER_RADIUS)
+        .focus_light()
         // A disappearing outline row hands focus to its reader, not to another project.
         .role("region")
         .label("Project details")
         .focusable(true)
-        .on_focus_change(|s: &mut State, focused, _| {
+        .chain_on_focus_change(|s: &mut State, focused, _| {
             if focused {
                 s.projects.reader = true;
             }

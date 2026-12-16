@@ -1,3 +1,4 @@
+use crate::graphite::FocusLight as _;
 use super::*;
 use crate::graphite::{self as g, mono, paint};
 use pulldown_cmark::{Event, Parser, Tag};
@@ -469,7 +470,7 @@ fn event_view(s: &State, current: &Value, entry: &Value, session_mark: &impl Fn(
         .focusable(true)
         .radius(4.)
         .label(ax_label)
-        .focus_ring(g::FOCUS_WIDTH, 2., g::paint(g::FOCUS))
+        .focus_light()
         .child(mark.mt(first_line_offset(MARK_SIZE)))
         .child(title);
     if let Some(state) = state {
@@ -674,7 +675,7 @@ pub(super) fn history(s: &State, current: &Value, session_mark: impl Fn() -> El)
                 .label(&label)
                 .focusable(true)
                 .press_on_return()
-                .focus_ring(g::FOCUS_WIDTH, 2., g::paint(g::FOCUS))
+                .focus_light()
                 .py(4.)
                 .child(g::caption(label, g::ACCENT))
                 .on_press(|s: &mut State| toggle(s, OLDER)),

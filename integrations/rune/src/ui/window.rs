@@ -1,3 +1,4 @@
+use crate::graphite::FocusLight as _;
 use super::*;
 use crate::graphite::{
     self as g, mono, paint, ACCENT as BLUE, BASE as QUEUE, HAIR as RULE, META as MUTED, PANEL,
@@ -87,7 +88,7 @@ fn control_shape(key: &str, name: &str, selected: bool, face: El) -> El {
         .center()
         .radius(4.)
         .fill(paint(if selected { g::SEGMENT } else { g::CLEAR }))
-        .focus_ring(g::FOCUS_WIDTH, 2., g::paint(g::FOCUS))
+        .focus_light()
         .child(face)
 }
 static UNSTUCK_MARK: rune::Icon = rune::Icon::svg(
@@ -422,11 +423,11 @@ fn queue_row(s: &State, r: &Value, compact: bool, rail: bool) -> El {
         .fill(paint(if active { g::SELECTED } else { QUEUE }))
         .border(1., paint(if active { g::LINE } else { g::CLEAR }))
         .hover_fill(paint(g::SELECTED))
-        .focus_ring(g::FOCUS_WIDTH, 0., g::paint(g::FOCUS))
+        .focus_light()
         // Refresh and focus must not interpolate row geometry or crossfade text.
         .frame_motion(rune::Anim::INSTANT)
         .transition_motion(rune::Anim::INSTANT, rune::Anim::INSTANT)
-        .on_focus_change({
+        .chain_on_focus_change({
             let id = id.clone();
             move |s: &mut State, focused, tx| {
                 if focused {
@@ -921,7 +922,7 @@ fn reader_context(s: &State, r: &Value, leading: El) -> El {
             .role("link")
             .focusable(true)
             .press_on_return()
-            .focus_ring(g::FOCUS_WIDTH, 2., g::paint(g::FOCUS))
+            .focus_light()
             .on_press(State::visit_linked_project);
         context = context.child(link);
     } else if !project.is_empty() {
@@ -950,7 +951,7 @@ fn reader_identity(s: &State, r: &Value, identity: &Identity, leading: bool) -> 
             .role("link")
             .focusable(true)
             .press_on_return()
-            .focus_ring(g::FOCUS_WIDTH, 2., g::paint(g::FOCUS))
+            .focus_light()
             .on_press(State::visit_linked_session)
     } else {
         name.help(identity.session_description())
@@ -1031,7 +1032,9 @@ fn reader(s: &State, cx: &mut Cx<State>, compact: bool) -> El {
     let pane_width = reader_width(s, width, compact);
     let mut scroll = col()
         .key("reader-scroll")
-        .on_focus_change(|s: &mut State, focused, _| s.selecting_text = focused)
+        .radius(g::READER_RADIUS)
+        .focus_light()
+        .chain_on_focus_change(|s: &mut State, focused, _| s.selecting_text = focused)
         .grow(1.)
         .min_h(0.)
         .scroll(ScrollSpec::default())
@@ -1095,6 +1098,7 @@ fn reader(s: &State, cx: &mut Cx<State>, compact: bool) -> El {
                 .child(
                     col()
                         .key("reader-pane")
+                        .radius(g::READER_RADIUS)
                         .role("region")
                         .label("Approval tray")
                         .focusable(true)
@@ -1166,11 +1170,12 @@ fn reader(s: &State, cx: &mut Cx<State>, compact: bool) -> El {
             s,
             col()
                 .key("reader-pane")
+                .radius(g::READER_RADIUS)
                 .role("region")
                 .label("Thread content")
                 .focusable(true)
-                .focus_ring(g::FOCUS_WIDTH, 0., g::paint(g::FOCUS))
-                .on_focus_change(|s: &mut State, focused, _| s.reading = focused)
+                .focus_light()
+                .chain_on_focus_change(|s: &mut State, focused, _| s.reading = focused)
                 .grow(1.)
                 .min_h(0.)
                 .child(cards::reader_selection(scroll.child(content))),
@@ -1226,7 +1231,7 @@ fn snooze_menu(s: &State, index: usize, reduced: bool, anchor: &str, compact: bo
                 .role("button")
                 .label(*name)
                 .focusable(true)
-                .on_focus_change(move |s: &mut State, focused, _| {
+                .chain_on_focus_change(move |s: &mut State, focused, _| {
                     if focused && let Some((_, index)) = s.snooze.as_mut() {
                         *index = i;
                     }
@@ -1238,7 +1243,7 @@ fn snooze_menu(s: &State, index: usize, reduced: bool, anchor: &str, compact: bo
                 .radius(4.)
                 .fill(paint(if index == i { g::SEGMENT } else { PANEL }))
                 .hover_fill(paint(g::SEGMENT))
-                .focus_ring(g::FOCUS_WIDTH, 0., g::paint(g::FOCUS))
+                .focus_light()
                 .child(label(*name, 13., 500., INK))
                 .child(el().grow(1.))
                 .child(mono(time, 11., MUTED))
@@ -1473,7 +1478,11 @@ pub(crate) fn sidebar_split(s: &State, width: f32, queue: El, reader: El) -> El 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     g::use_system_appearance(cx.system_dark());
     cx.foreground(paint(g::BODY));
-    cx.focus_ring(g::FOCUS_WIDTH, 2., paint(g::FOCUS));
+    cx.focus_ring(g::FOCUS_WIDTH, -g::FOCUS_WIDTH, paint(g::FOCUS));
+    g::focus_context(
+        s.focus_light.clone(),
+        s.focus_motion_active() && !cx.is_reduced_motion() && !cx.system_increased_contrast(),
+    );
     let width = cx.window_size().0;
     let sidekick_layout = sidekick::layout(s, width);
     let compact = if s.show_projects {
@@ -1664,7 +1673,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             .child(label(if quit { "Some edits have not been saved. Quitting discards those changes." } else { "Some edits have not been saved. Closing hides the window; you can return to your edits." },14.,450.,MUTED).wrap())
             .child(row().gap(8.).child(control("keep-editing","Keep editing",true,|s|s.close_prompt=false))
                 .child(row().padding(7.).role("button").key("discard-close").label(action).focusable(true).press_on_return()
-                    .focus_ring(g::FOCUS_WIDTH, 2., g::paint(g::FOCUS))
+                    .focus_light()
                     .child(label(action,13.,520.,if quit {g::DANGER} else {INK})).on_press(move |s: &mut State, tx: &mut rune::Tx|{s.close_prompt=false; if quit {tx.quit()} else {tx.close_window()}})));
         root = root.child(
             col()

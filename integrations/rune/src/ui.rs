@@ -37,6 +37,7 @@ const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[derive(Default)]
 pub struct State {
+    pub(crate) focus_light: Option<String>,
     pub cards: Cards,
     pub projects: Projects,
     sidekick: sidekick::Sidekick,

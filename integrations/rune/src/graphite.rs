@@ -16,36 +16,36 @@ pub fn is_dark() -> bool {
 pub const READER_INSET: f32 = 16.;
 pub const READER_RADIUS: f32 = 12.;
 
-pub const BASE: Tone = Tone("#0A0E0F", "#F8FBFA");
-pub const PANEL: Tone = Tone("#111718", "#FFFFFF");
-pub const CARD: Tone = Tone("#172021", "#F3F8F7");
-pub const WELL: Tone = Tone("#0C1213", "#FFFFFF");
-pub const SELECTED: Tone = Tone("#1B2B2B", "#E1EFED");
-pub const SEGMENT: Tone = Tone("#20413C", "#D4EBE7");
-pub const DISABLED: Tone = Tone("#233031", "#E5EEED");
-pub const HAIR: Tone = Tone("#263031", "#CEDAD9");
-pub const LINE: Tone = Tone("#38504F", "#B3C8C5");
-pub const TITLE: Tone = Tone("#EDF5F5", "#142121");
-pub const BODY: Tone = Tone("#D1E0DF", "#314241");
-pub const SECONDARY: Tone = Tone("#AFC4C5", "#455C5C");
-pub const META: Tone = Tone("#99ACAE", "#526465");
-pub const OFF: Tone = Tone("#899E9E", "#596B6B");
-pub const ACCENT: Tone = Tone("#74F6E3", "#006C61");
+pub const BASE: Tone = Tone("#101026", "#F8F8FF");
+pub const PANEL: Tone = Tone("#181833", "#FFFFFF");
+pub const CARD: Tone = Tone("#212144", "#F2F2FF");
+pub const WELL: Tone = Tone("#12122B", "#FFFFFF");
+pub const SELECTED: Tone = Tone("#282951", "#E5E6FF");
+pub const SEGMENT: Tone = Tone("#363765", "#DADCFD");
+pub const DISABLED: Tone = Tone("#2A2B49", "#E7E8F5");
+pub const HAIR: Tone = Tone("#333458", "#D4D5E9");
+pub const LINE: Tone = Tone("#50517B", "#BCBDDA");
+pub const TITLE: Tone = Tone("#F6F5FF", "#18183B");
+pub const BODY: Tone = Tone("#E0DFF5", "#353553");
+pub const SECONDARY: Tone = Tone("#C3C3DD", "#4C4D70");
+pub const META: Tone = Tone("#A9AACD", "#585A7B");
+pub const OFF: Tone = Tone("#9C9DBF", "#616281");
+pub const ACCENT: Tone = Tone("#FFD961", "#4338B9");
 // Opaque, lower-chroma edges stay legible even at the low point of the glow.
-pub const FOCUS: Tone = Tone("#66BAAD", "#237E74");
-pub const FOCUS_WIDTH: f32 = 1.5;
-pub const PRIMARY: Tone = Tone("#74F6E3", "#006C61");
-pub const ON_PRIMARY: Tone = Tone("#052B26", "#FFFFFF");
+pub const FOCUS: Tone = Tone("#E4BE50", "#6258CB");
+pub const FOCUS_WIDTH: f32 = 0.5;
+pub const PRIMARY: Tone = Tone("#FFD961", "#4338B9");
+pub const ON_PRIMARY: Tone = Tone("#211B42", "#FFFFFF");
 pub const SIGNAL: Tone = Tone("#FFCA78", "#825100");
 pub const OK: Tone = Tone("#7BE5AB", "#12683F");
 pub const DANGER: Tone = Tone("#FF8F95", "#AE2437");
-pub const TRACK: Tone = Tone("#101818", "#ECF3F2");
+pub const TRACK: Tone = Tone("#15152C", "#EFEFFF");
 pub const WAIT_SELECTED: Tone = Tone("#3A3121", "#FAE9C7");
 pub const WAIT_BASE: Tone = Tone("#251F15", "#FBF1DD");
-pub const POPOVER_BORDER: Tone = Tone("#405453", "#AFC2C0");
-pub const TASK_DONE: Tone = Tone("#688280", "#677F7C");
-pub const NEUTRAL_BADGE: Tone = Tone("#E4FFFB14", "#10312B0F");
-pub const DECORATIVE: Tone = Tone("#74F6E3", "#006C61");
+pub const POPOVER_BORDER: Tone = Tone("#565781", "#B6B7D7");
+pub const TASK_DONE: Tone = Tone("#8384A9", "#737590");
+pub const NEUTRAL_BADGE: Tone = Tone("#E5E4FF14", "#2221580F");
+pub const DECORATIVE: Tone = Tone("#FFD961", "#4338B9");
 pub const CLEAR: Tone = Tone("#00000000", "#00000000");
 pub const EASE_OUT: rune::Easing = rune::Easing::cubic(0.23, 1., 0.32, 1.);
 
@@ -231,5 +231,61 @@ mod tests {
             assert_eq!(session_title(title), title);
             assert_eq!(system_copy(title), title);
         }
+    }
+}
+
+// The ring belongs to Rune (including keyboard modality and implicit focus).
+// Only the diffuse inset needs view state. Keep it local to this view build.
+thread_local! {
+    static LIGHT: std::cell::RefCell<(Option<String>, bool)> = const {
+        std::cell::RefCell::new((None, false))
+    };
+}
+
+pub fn focus_context(key: Option<String>, animate: bool) {
+    LIGHT.with(|light| light.replace((key, animate)));
+}
+
+pub trait FocusLight {
+    fn focus_light(self) -> Self;
+}
+
+impl FocusLight for El {
+    fn focus_light(self) -> Self {
+        let control = self.focus_ring(FOCUS_WIDTH, -FOCUS_WIDTH, paint(FOCUS));
+        let Some(key) = control.key_ref() else { return control };
+        let (lit, animate) = LIGHT.with(|light| {
+            let (active, animate) = &*light.borrow();
+            (active.as_deref() == Some(key), *animate)
+        });
+        let owner = key.to_owned();
+        let control = control.chain_on_focus_change(move |s: &mut crate::ui::State, focused, _| {
+            if focused {
+                s.focus_light = Some(owner.clone());
+            } else if s.focus_light.as_ref() == Some(&owner) {
+                s.focus_light = None;
+            }
+        });
+        if lit { glow(control, animate) } else { control }
+    }
+}
+
+const BREATH: &[rune::ShadowBeat] = &[
+    rune::ShadowBeat::new(0.).blur(7.).alpha(0.58),
+    rune::ShadowBeat::new(1.8).blur(12.),
+    rune::ShadowBeat::new(3.6).blur(7.).alpha(0.58),
+];
+
+pub fn glow(control: El, animate: bool) -> El {
+    let control = control.box_shadow(rune::Shadow {
+        inset: true,
+        blur: 8.,
+        color: paint(ACCENT).alpha(if animate { 0.24 } else { 0.14 }),
+        ..Default::default()
+    });
+    if animate {
+        control.shadow_sequence(rune::ShadowSequence::new(BREATH).repeating().fps(12.))
+    } else {
+        control
     }
 }

@@ -249,7 +249,7 @@ pub fn creation_dialog(s: &State, width: f32) -> El {
             .caret_color(paint(ACCENT))
             .fill(paint(WELL))
             .border(1., paint(LINE))
-            .focus_ring(g::FOCUS_WIDTH, 0., g::paint(g::FOCUS))
+            .focus_light().focus_ring_always()
             .read_only(locked)
             .disabled(locked)
     };

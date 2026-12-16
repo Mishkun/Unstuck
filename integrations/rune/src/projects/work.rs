@@ -735,7 +735,7 @@ pub(crate) fn menu(s: &State, width: f32, compact: bool) -> Option<El> {
                     .fill(paint(WELL))
                     .border(1., paint(LINE))
                     .radius(4.)
-                    .focus_ring(g::FOCUS_WIDTH, 0., g::paint(g::FOCUS))
+                    .focus_light().focus_ring_always()
                     .on_edit(|s: &mut State| &mut s.projects.work.menu.as_mut().unwrap().edit),
             )
             .child(
@@ -802,8 +802,8 @@ pub(crate) fn menu(s: &State, width: f32, compact: bool) -> Option<El> {
                 .hover_fill(paint(SELECTED))
                 .frame_motion(rune::Anim::INSTANT)
                 .focusable(true)
-                .focus_ring(g::FOCUS_WIDTH, 0., g::paint(g::FOCUS))
-                .on_focus_change(move |s: &mut State, focused, _| {
+                .focus_light()
+                .chain_on_focus_change(move |s: &mut State, focused, _| {
                     if focused && let Some(menu) = &mut s.projects.work.menu {
                         menu.index = i;
                     }

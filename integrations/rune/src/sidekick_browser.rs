@@ -1,3 +1,4 @@
+use crate::graphite::FocusLight as _;
 use crate::{graphite as g, ui::State};
 use browser_pane::{installer, policy, BrowserHost, EngineStatus, PreviewSpec};
 use pulldown_cmark::{Event, Options, Parser, Tag};
@@ -949,7 +950,7 @@ fn button(
         .press_fill(g::paint(g::SEGMENT))
         .hover_motion(rune::Anim::INSTANT, rune::Anim::INSTANT)
         .press_motion(rune::Anim::INSTANT, rune::Anim::INSTANT)
-        .focus_ring(g::FOCUS_WIDTH, 2., g::paint(g::FOCUS))
+        .focus_light()
         .child(
             text(label)
                 .font(rune::TextStyle::new(12.5, 550.))

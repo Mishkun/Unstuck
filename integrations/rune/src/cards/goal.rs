@@ -122,7 +122,7 @@ pub(super) fn view(row_value: &Value, e: &Editor) -> El {
             .help("Objective, raw reason and native/source IDs. Disclosure does not send or resume anything.")
             .focusable(true)
             .press_on_return()
-            .focus_ring(g::FOCUS_WIDTH, 2., g::paint(g::FOCUS))
+            .focus_light()
             .gap(8.)
             .mt(6.)
             .child(caption(if open { "▾ Goal details" } else { "▸ Goal details" }, ACCENT))

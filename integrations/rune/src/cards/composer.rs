@@ -848,14 +848,6 @@ pub(super) fn field(e: &Editor, id: &str, placeholder: &str, blocked: bool, cx: 
     })
 }
 
-// Keep text, layout and edge contrast fixed. Only Rune's first shadow
-// changes, with no view rebuilds or application timers between keyframes.
-const BREATH: &[rune::ShadowBeat] = &[
-    rune::ShadowBeat::new(0.).blur(8.).alpha(0.55),
-    rune::ShadowBeat::new(1.8).blur(13.),
-    rune::ShadowBeat::new(3.6).blur(8.).alpha(0.55),
-];
-
 pub(crate) fn shell(
     key: &str,
     focus: bool,
@@ -873,28 +865,16 @@ pub(crate) fn shell(
         .pt(top)
         .pb(bottom)
         .fill(paint(WELL))
-        .radius(4.);
+        .radius(g::READER_RADIUS);
     if !focus {
         return shell.border(1., line());
     }
     if cx.system_increased_contrast() {
-        return shell.border(2., accent());
+        return shell.border(1., accent());
     }
     // The shell sits flush against the clipped reader. Keep the light inside it.
     let animate = active && !cx.is_reduced_motion();
-    let shell = shell
-        .border(g::FOCUS_WIDTH, paint(g::FOCUS))
-        .box_shadow(rune::Shadow {
-            inset: true,
-            blur: 8.,
-            color: accent().alpha(if animate { 0.29 } else { 0.16 }),
-            ..Default::default()
-        });
-    if animate {
-        shell.shadow_sequence(rune::ShadowSequence::new(BREATH).repeating().fps(12.))
-    } else {
-        shell
-    }
+    g::glow(shell.border(g::FOCUS_WIDTH, paint(g::FOCUS)), animate)
 }
 
 pub(super) fn reply_shell(
