@@ -621,7 +621,7 @@ fn is_waiting(s: &State, row: &Value) -> bool {
         && (field(row, "source") == "native" || field(row, "disposition") == "open")
         && s.hidden_state(row).is_none()
 }
-fn sidebar(s: &State, compact: bool, rail: bool) -> El {
+fn sidebar(s: &State, compact: bool, rail: bool, width: f32) -> El {
     let rows = s.queue();
     let hidden = s.hidden;
     let mut contents = col()
@@ -665,31 +665,16 @@ fn sidebar(s: &State, compact: bool, rail: bool) -> El {
             } else {
                 rows.iter().filter(|row| priority(row) == rank).count()
             };
-            let mut heading = row()
-                .key(format!("queue-urgency-{rank}"))
-                .h(30.)
-                .px(SIDEBAR_ITEM_PADDING)
-                .gap(10.)
-                .center_y()
-                .instant_changes()
-                .child(
-                    g::caption(title.to_uppercase(), tone)
-                        .truncate()
-                        .transition(rune::Transition::none()),
-                )
-                .child(
-                    el().grow(1.)
-                        .h(1.)
-                        .fill(paint(g::LINE))
-                        .transition(rune::Transition::none()),
-                );
-            if count > 0 {
-                heading = heading.child(
-                    g::display_count(count, tone)
-                        .key(format!("section-count-{rank}"))
-                        .transition(rune::Transition::none()),
-                );
-            }
+            let heading = g::section(
+                title,
+                count,
+                tone,
+                Some(width - SIDEBAR_CONTENT_INSET * 2.),
+                Some(format!("section-count-{rank}")),
+            )
+            .key(format!("queue-urgency-{rank}"))
+            .h(30.)
+            .px(SIDEBAR_ITEM_PADDING);
             contents = contents.child(if rail {
                 if waiting_count > 0 {
                     row()
@@ -1514,7 +1499,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         if s.compact_reader && s.selected.is_some() {
             reader(s, cx, true)
         } else {
-            sidebar(s, true, false).w_full()
+            sidebar(s, true, false, width).w_full()
         }
     } else {
         // Divider controls overlay the panes so opening the sidekick does not
@@ -1529,7 +1514,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .map_or_else(|| sidebar_width(s, width), |layout| layout.queue);
             panes = panes
                 .child(
-                    sidebar(s, false, queue == sidekick::RAIL_WIDTH)
+                    sidebar(s, false, queue == sidekick::RAIL_WIDTH, queue)
                         .key("sidekick-queue")
                         .w(queue)
                         .min_w(queue),

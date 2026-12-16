@@ -482,31 +482,15 @@ fn catalog(s: &State, width: f32) -> El {
     let now = s.now().timestamp_millis();
     let done = work::catalog_rows(p, now, work::Group::Done).count();
     let dropped = work::catalog_rows(p, now, work::Group::Dropped).count();
-    let mut queue = col().min_h(0.).fill(paint(BASE)).child(
-        row()
-            .h(40.)
-            .pl(CONTENT_INSET)
-            .pr(FRAME_INSET)
-            .pt(8.)
-            .pb(4.)
-            .gap(8.)
-            .center_y()
-            .child(ink("Projects", 19., 620., 24., TITLE))
-            .child(if p.loaded {
-                g::display_count(p.list.len() - done - dropped, ACCENT).key("project-total")
-            } else {
-                el()
-            })
-            .child(el().grow(1.))
-            .child(icon_control_tx(
-                "project-create-open",
-                "New project",
-                "M8 3v10M3 8h10",
-                false,
-                true,
-                new_project::start,
-            )),
-    );
+    let mut queue = col().min_h(0.).fill(paint(BASE)).pt(8.);
+    let mut create = Some(icon_control_tx(
+        "project-create-open",
+        "New project",
+        "M8 3v10M3 8h10",
+        false,
+        true,
+        new_project::start,
+    ));
     let message = if !p.loaded {
         Some(if let Some(error) = &p.list_error {
             format!(
@@ -530,27 +514,20 @@ fn catalog(s: &State, width: f32) -> El {
         if rows.is_empty() || group.finished() && !p.work.expanded {
             continue;
         }
-        entries = entries.child(
-            row()
-                .key(format!("projects-group-{}", group.title()))
-                .h(30.)
-                .pl(FRAME_INSET)
-                .pt(10.)
-                .pb(4.)
-                .pr(FRAME_INSET)
-                .gap(8.)
-                .center_y()
-                .child(g::caption(
-                    group.title().to_uppercase(),
-                    match group {
-                        work::Group::Forgotten => SIGNAL,
-                        work::Group::Active => ACCENT,
-                        _ => META,
-                    },
-                ))
-                .child(el().grow(1.).h(1.).fill(paint(HAIR)).a11y_hidden())
-                .child(g::caption(rows.len().to_string(), META)),
-        );
+        let tone = match group {
+            work::Group::Forgotten => SIGNAL,
+            work::Group::Active => ACCENT,
+            _ => META,
+        };
+        let available = width - CONTENT_INSET * 2. - if create.is_some() { 40. } else { 0. };
+        let mut heading = g::section(group.title(), rows.len(), tone, Some(available), None)
+            .key(format!("projects-group-{}", group.title()))
+            .h(30.)
+            .px(FRAME_INSET);
+        if let Some(button) = create.take() {
+            heading = heading.child(button);
+        }
+        entries = entries.child(heading);
         for project in rows {
             entries = entries.child(catalog_row(
                 project,
@@ -560,6 +537,10 @@ fn catalog(s: &State, width: f32) -> El {
                 s.project_attention(&project.path).count(),
             ));
         }
+    }
+    // Empty, loading, unavailable or only collapsed finished groups.
+    if let Some(button) = create {
+        entries = entries.child(row().h(30.).px(FRAME_INSET).justify_end().child(button));
     }
     queue = queue.child(
         col()
@@ -772,18 +753,17 @@ fn task_row(p: &Projects, task: &Task, detail: &Detail) -> El {
 }
 
 fn group_heading(title: &str, count: usize, unclaimed: usize, tone: Tone) -> El {
-    let mut header = row()
+    let mut header = g::section(title, count, tone, None, None)
         .h(36.)
-        .pt(12.)
-        .pb(4.)
-        .px(FRAME_INSET)
-        .gap(8.)
-        .center_y()
-        .child(g::caption(title.to_uppercase(), tone))
-        .child(g::caption(count.to_string(), META))
-        .child(el().grow(1.).h(1.).fill(paint(HAIR)).a11y_hidden());
+        .pt(7.)
+        .pb(5.)
+        .px(FRAME_INSET);
     if unclaimed > 0 {
-        header = header.child(g::caption(format!("{unclaimed} UNCLAIMED"), META));
+        header = header.child(
+            text(format!("{unclaimed} UNCLAIMED"))
+                .font(g::matrix(15., 0.5))
+                .color(paint(META)),
+        );
     }
     header
 }
@@ -832,11 +812,7 @@ fn tasks(p: &Projects, detail: &Detail) -> El {
                                 20.,
                             ))
                             .child(
-                                row()
-                                    .center_y()
-                                    .gap(8.)
-                                    .child(g::caption(title.to_uppercase(), SECONDARY))
-                                    .child(g::caption(tasks.len().to_string(), META)),
+                                g::section(title, tasks.len(), SECONDARY, None, None).grow(1.),
                             ),
                     ),
             );

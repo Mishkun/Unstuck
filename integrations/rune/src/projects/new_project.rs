@@ -440,6 +440,25 @@ mod tests {
     }
 
     #[test]
+    fn new_project_stays_reachable_without_a_visible_group() {
+        for (loaded, failed) in [(false, false), (false, true), (true, false)] {
+            let mut s = State::default();
+            crate::ui::fixture_projects(&mut s);
+            s.projects.list.clear();
+            s.projects.loaded = loaded;
+            s.projects.list_error = failed.then(|| "Offline".into());
+            let mut rt = rune::Runtime::new(s, crate::ui::view, (840., 640.), rune::Env::default());
+            rt.frame(0.);
+            let (x, y) = rt.find("project-create-open").unwrap();
+            assert!(x < 288. && y < 200.);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(0.);
+            assert_eq!(rt.presented_focus_key(), Some("project-create-title"));
+        }
+    }
+
+    #[test]
     fn creation_is_explicit_and_handles_late_results_without_duplicate_requests() {
         let mut s = State::default();
         crate::ui::fixture_projects(&mut s);

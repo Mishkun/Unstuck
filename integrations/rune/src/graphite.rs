@@ -71,24 +71,70 @@ pub fn mono(value: impl Into<String>, size: f32, color: Tone) -> El {
         .color(paint(color))
 }
 
-/// Use the bundled matrix face for section and project totals. Pad single digits
-/// visually; expose one unpadded number to assistive technology.
-pub fn display_count(count: usize, tone: Tone) -> El {
+pub fn matrix(size: f32, tracking: f32) -> TextStyle {
+    TextStyle::new(size, 400.)
+        .family(rune::Family::Named("Bitcount Grid Single"))
+        .tracking(tracking)
+        .lh(24.)
+}
+
+/// Fixed English group names only. User text stays in the system face.
+pub fn section(
+    title: &str,
+    count: usize,
+    tone: Tone,
+    available: Option<f32>,
+    count_key: Option<String>,
+) -> El {
+    // At 20 pt the fixed 600/1000 advance plus tracking is 13 pt.
+    // Reserve room for three digits so 99 → 100 never changes the label.
     let digits = format!("{count:02}");
-    // Bitcount Grid Single has a fixed 600/1000 advance; leave a pixel between digits.
-    rune::row()
-        .role("img")
-        .label(count.to_string())
-        .w(13. * digits.len() as f32)
-        .h(24.)
-        .center()
+    let cells = (title.len() + digits.len().max(3)) as f32;
+    let compact = available.is_some_and(|width| width < cells * 13. + 20.);
+    let (size, spacing, gap) = if compact {
+        (15., 0.5, 4.)
+    } else {
+        (20., 1., 8.)
+    };
+    let mut heading = rune::row()
+        .center_y()
+        .gap(gap)
         .instant_changes()
         .child(
-            text(digits)
-                .font(TextStyle::new(20., 400.).family(rune::Family::Named("Bitcount Grid Single")).tracking(1.).lh(24.))
+            text(title.to_ascii_uppercase())
+                .font(matrix(size, spacing))
                 .color(paint(tone))
-                .a11y_hidden(),
+                .transition(rune::Transition::none()),
         )
+        .child(
+            rune::el()
+                .grow(1.)
+                .h(1.)
+                .fill(paint(LINE))
+                .a11y_hidden()
+                .transition(rune::Transition::none()),
+        );
+    if count > 0 {
+        // Keep the visual padding out of the accessible name.
+        let mut number = rune::row()
+            .role("img")
+            .label(count.to_string())
+            .w((size * 0.6 + spacing) * digits.len() as f32)
+            .h(24.)
+            .center()
+            .instant_changes()
+            .child(
+                text(digits)
+                    .font(matrix(size, spacing))
+                    .color(paint(tone))
+                    .a11y_hidden(),
+            );
+        if let Some(key) = count_key {
+            number = number.key(key);
+        }
+        heading = heading.child(number.transition(rune::Transition::none()));
+    }
+    heading
 }
 
 pub fn caption(value: impl Into<String>, tone: Tone) -> El {
