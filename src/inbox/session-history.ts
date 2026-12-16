@@ -157,7 +157,8 @@ export class SessionHistoryReader {
     // Independent expansions can overlap, but must not share a stale view
     // when an Inbox edit or a native arrival happened after the first began.
     if (this.pending.size >= 2) throw Error("Too many concurrent history reads")
-    const signal = AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(10_000)])
+    // A long SSH transcript can take over ten seconds to collect before slicing page one.
+    const signal = AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(30_000)])
     signal.throwIfAborted()
     const pending = load(signal)
     this.pending.add(pending)
